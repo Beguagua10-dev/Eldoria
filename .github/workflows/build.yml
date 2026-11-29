@@ -1,0 +1,164 @@
+name: Eldoria 0.2.0 builds
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v0.2.0'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -A x64 -DELDORIA_BUILD_LINUX=OFF -DELDORIA_BUILD_TESTS=OFF
+          cmake --build build --config Release --parallel
+      - name: Package portable build
+        shell: pwsh
+        run: |
+          $out = "Eldoria-0.2.0-Windows-x86_64"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item "build/bin/Release/eldoria.exe" "$out/Eldoria.exe"
+          Copy-Item "build/bin/Release/assets" "$out/assets" -Recurse
+          Copy-Item "docs/HISTORIA.md" "$out/HISTORIA.md"
+          Copy-Item "docs/RELEASE_NOTES_0.2.0.md" "$out/RELEASE_NOTES_0.2.0.md"
+          New-Item -ItemType Directory -Force "$out/THIRD-PARTY-LICENSES" | Out-Null
+          Copy-Item "external/raylib-5.5/LICENSE" "$out/THIRD-PARTY-LICENSES/RAYLIB-LICENSE.txt"
+          Compress-Archive -Path $out -DestinationPath "$out.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Eldoria-0.2.0-Windows-x86_64
+          path: Eldoria-0.2.0-Windows-x86_64.zip
+          if-no-files-found: error
+
+  macos-intel:
+    name: macOS Intel (10.13+)
+    runs-on: macos-15-intel
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13 -DELDORIA_BUILD_LINUX=OFF -DELDORIA_BUILD_TESTS=OFF
+          cmake --build build --parallel
+      - name: Package app bundle
+        run: |
+          APP="Eldoria-0.2.0-macOS-Intel.app"
+          mkdir -p "$APP/Contents/MacOS/assets" "$APP/Contents/Resources/ThirdPartyLicenses"
+          cp build/bin/eldoria "$APP/Contents/MacOS/Eldoria"
+          cp -R assets/. "$APP/Contents/MacOS/assets/"
+          cp docs/HISTORIA.md "$APP/Contents/Resources/HISTORIA.md"
+          cp docs/RELEASE_NOTES_0.2.0.md "$APP/Contents/Resources/RELEASE_NOTES_0.2.0.md"
+          cp external/raylib-5.5/LICENSE "$APP/Contents/Resources/ThirdPartyLicenses/RAYLIB-LICENSE.txt"
+          cat > "$APP/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>CFBundleExecutable</key><string>Eldoria</string>
+          <key>CFBundleIdentifier</key><string>com.raycastcorp.eldoria</string>
+          <key>CFBundleName</key><string>Eldoria</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>0.2.0</string>
+          <key>CFBundleVersion</key><string>20</string>
+          <key>LSMinimumSystemVersion</key><string>10.13.6</string>
+          </dict></plist>
+          PLIST
+          ditto -c -k --sequesterRsrc --keepParent "$APP" Eldoria-0.2.0-macOS-Intel.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Eldoria-0.2.0-macOS-Intel
+          path: Eldoria-0.2.0-macOS-Intel.zip
+          if-no-files-found: error
+
+  macos-apple-silicon:
+    name: macOS Apple Silicon (11+)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 -DELDORIA_BUILD_LINUX=OFF -DELDORIA_BUILD_TESTS=OFF
+          cmake --build build --parallel
+      - name: Package app bundle
+        run: |
+          APP="Eldoria-0.2.0-macOS-Apple-Silicon.app"
+          mkdir -p "$APP/Contents/MacOS/assets" "$APP/Contents/Resources/ThirdPartyLicenses"
+          cp build/bin/eldoria "$APP/Contents/MacOS/Eldoria"
+          cp -R assets/. "$APP/Contents/MacOS/assets/"
+          cp docs/HISTORIA.md "$APP/Contents/Resources/HISTORIA.md"
+          cp docs/RELEASE_NOTES_0.2.0.md "$APP/Contents/Resources/RELEASE_NOTES_0.2.0.md"
+          cp external/raylib-5.5/LICENSE "$APP/Contents/Resources/ThirdPartyLicenses/RAYLIB-LICENSE.txt"
+          cat > "$APP/Contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>CFBundleExecutable</key><string>Eldoria</string>
+          <key>CFBundleIdentifier</key><string>com.raycastcorp.eldoria</string>
+          <key>CFBundleName</key><string>Eldoria</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>0.2.0</string>
+          <key>CFBundleVersion</key><string>20</string>
+          <key>LSMinimumSystemVersion</key><string>11.0</string>
+          </dict></plist>
+          PLIST
+          ditto -c -k --sequesterRsrc --keepParent "$APP" Eldoria-0.2.0-macOS-Apple-Silicon.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Eldoria-0.2.0-macOS-Apple-Silicon
+          path: Eldoria-0.2.0-macOS-Apple-Silicon.zip
+          if-no-files-found: error
+
+  android:
+    name: Android APK and AAB
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager "platform-tools" "platforms;android-35" "ndk;26.3.11579264" "cmake;3.22.1"
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$HOME/.android/debug.keystore" ]; then
+            keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+      - name: Configure upload signing (optional; debug-key fallback is QA only)
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/eldoria-upload.jks"
+            echo "ELDORIA_KEYSTORE_PATH=$RUNNER_TEMP/eldoria-upload.jks" >> "$GITHUB_ENV"
+            echo "ELDORIA_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "ELDORIA_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ELDORIA_KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+          else
+            echo "Sem keystore de upload; artefatos serão para QA com chave debug, não para distribuição Play Store."
+          fi
+      - name: Build APK and AAB
+        working-directory: android
+        run: gradle --no-daemon assembleRelease bundleRelease
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Eldoria-0.2.0-Android
+          path: |
+            android/app/build/outputs/apk/release/*.apk
+            android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
