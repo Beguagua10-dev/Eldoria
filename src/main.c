@@ -19,6 +19,7 @@
 #define CloseWindow Win32CloseWindow
 #define ShowCursor Win32ShowCursor
 #include <windows.h>
+#include <commdlg.h>
 #undef Rectangle
 #undef CloseWindow
 #undef ShowCursor
@@ -1138,6 +1139,19 @@ static void BeginShaderPick(void)
 #if defined(PLATFORM_ANDROID)
     remove("eldoria_imported_shader.fs");
     RequestAndroidShaderPicker();
+#elif defined(_WIN32)
+    static char selected[MAX_PATH];
+    OPENFILENAMEA dialog;
+    memset(&dialog, 0, sizeof(dialog));
+    selected[0] = '\0';
+    dialog.lStructSize = sizeof(dialog);
+    dialog.lpstrFilter = "Shaders (*.fs;*.glsl)\0*.fs;*.glsl\0All files (*.*)\0*.*\0";
+    dialog.lpstrFile = selected;
+    dialog.nMaxFile = (DWORD)sizeof(selected);
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    dialog.lpstrTitle = "Importar pacote de shaders";
+    if (GetOpenFileNameA(&dialog)) gShaderPickerResult = selected;
+    else gShaderPickerPending = false;
 #else
     FILE *picker = popen("zenity --file-selection --title='Importar pacote de shaders' --file-filter='Shaders | *.fs *.glsl' 2>/dev/null", "r");
     if (picker != NULL) {
@@ -1697,3 +1711,14 @@ int main(void)
     ne_shutdown(&gNextEngine);
     return 0;
 }
+
+#if defined(_WIN32)
+int WINAPI WinMain(HINSTANCE instance, HINSTANCE previousInstance, LPSTR commandLine, int showCommand)
+{
+    (void)instance;
+    (void)previousInstance;
+    (void)commandLine;
+    (void)showCommand;
+    return main();
+}
+#endif

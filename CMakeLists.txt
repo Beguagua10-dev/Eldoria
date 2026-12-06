@@ -64,7 +64,7 @@ if(ELDORIA_BUILD_GAME)
     target_link_libraries(eldoria PRIVATE next_engine raylib)
 
     if(WIN32)
-        target_link_libraries(eldoria PRIVATE opengl32 gdi32 winmm ws2_32)
+        target_link_libraries(eldoria PRIVATE opengl32 gdi32 winmm ws2_32 comdlg32)
         set_target_properties(eldoria PROPERTIES WIN32_EXECUTABLE TRUE)
         target_sources(eldoria PRIVATE src/eldoria.rc)
     elseif(APPLE)
