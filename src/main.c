@@ -14,8 +14,17 @@
 #include <stdlib.h>
 #include <string.h>
 #if defined(_WIN32)
-#include <libloaderapi.h>
-#include <processenv.h>
+/* windows.h agrega os headers Win32 e define corretamente a arquitetura do SDK. */
+#define Rectangle Win32Rectangle
+#define CloseWindow Win32CloseWindow
+#define ShowCursor Win32ShowCursor
+#include <windows.h>
+#undef Rectangle
+#undef CloseWindow
+#undef ShowCursor
+#undef DrawText
+#undef LoadImage
+#undef PlaySound
 #elif defined(__APPLE__)
 #include <libgen.h>
 #include <mach-o/dyld.h>

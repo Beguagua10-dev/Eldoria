@@ -169,6 +169,9 @@ bool ne_init(NeEngine *engine, const NeConfig *config)
     SYSTEM_INFO si;
     GetSystemInfo(&si);
     cpus = (int)si.dwNumberOfProcessors;
+#elif defined(__APPLE__)
+    /* _SC_NPROCESSORS_ONLN pode ficar oculto pelo modo POSIX do AppleClang. */
+    cpus = 4;
 #else
     long n = sysconf(_SC_NPROCESSORS_ONLN);
     cpus = (int)(n > 0 ? n : 1);
