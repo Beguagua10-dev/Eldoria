@@ -1,0 +1,9 @@
+build/
+build-*/
+dist/
+android/.gradle/
+android/local.properties
+android/app/build/
+*.user
+*.suo
+.DS_Store

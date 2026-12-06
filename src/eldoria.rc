@@ -1,0 +1,2 @@
+// Eldoria design reminder: the same Aurora sigil identifies the game in Windows and macOS.
+IDI_ELDORIA_ICON ICON "../assets/icons/Eldoria.ico"
