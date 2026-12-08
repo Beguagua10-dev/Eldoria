@@ -4,7 +4,7 @@
 /* Eldoria design reminder: keep the same game feel across low and high visual profiles. */
 
 #define ELDORIA_TITLE "Eldoria — Ecos das Três Fendas"
-#define ELDORIA_VERSION "0.2.0"
+#define ELDORIA_VERSION "devbeta 0.2.1"
 #define ELDORIA_DEFAULT_WIDTH 1280
 #define ELDORIA_DEFAULT_HEIGHT 720
 #define ELDORIA_TARGET_FPS 60

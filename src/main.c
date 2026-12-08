@@ -72,6 +72,19 @@ typedef struct EldoriaVisuals {
     Texture2D texMaterialTiles[8];
     Texture2D texFaces[20];
     Model modelBeveledCube;
+    Model modelCantoLantern;
+    Model modelAshBurrower;
+    Model modelCobaltSentinel;
+    Model modelRubyArchon;
+    ModelAnimation *animAshBurrower;
+    int animAshBurrowerCount;
+    ModelAnimation *animCobaltSentinel;
+    int animCobaltSentinelCount;
+    ModelAnimation *animRubyArchon;
+    int animRubyArchonCount;
+    int lastAshFrame;
+    int lastCobaltFrame;
+    int lastRubyFrame;
 } EldoriaVisuals;
 static EldoriaVisuals gVisuals = {0};
 static bool gVisualAssetsReady = false;
@@ -222,6 +235,43 @@ static void LoadVisualAssets(void)
     if (cube.vertexCount > 0) {
         gVisuals.modelBeveledCube = LoadModelFromMesh(cube);
     }
+#if defined(PLATFORM_ANDROID)
+    gVisuals.modelCantoLantern = LoadModel("assets/models/eldoria_canto_lantern_devbeta_021.glb");
+    gVisuals.modelAshBurrower = LoadModel("assets/models/eldoria_ash_burrower_boss_devbeta_021_animated.glb");
+    gVisuals.modelCobaltSentinel = LoadModel("assets/models/eldoria_cobalt_sentinel_boss_devbeta_021_animated.glb");
+    gVisuals.modelRubyArchon = LoadModel("assets/models/eldoria_ruby_archon_boss_devbeta_021_animated.glb");
+    gVisuals.animAshBurrower = LoadModelAnimations("assets/models/eldoria_ash_burrower_boss_devbeta_021_animated.glb", &gVisuals.animAshBurrowerCount);
+    gVisuals.animCobaltSentinel = LoadModelAnimations("assets/models/eldoria_cobalt_sentinel_boss_devbeta_021_animated.glb", &gVisuals.animCobaltSentinelCount);
+    gVisuals.animRubyArchon = LoadModelAnimations("assets/models/eldoria_ruby_archon_boss_devbeta_021_animated.glb", &gVisuals.animRubyArchonCount);
+    gVisuals.lastAshFrame = gVisuals.lastCobaltFrame = gVisuals.lastRubyFrame = -1;
+#else
+    if (FileExists("assets/models/eldoria_canto_lantern_devbeta_021.glb"))
+        gVisuals.modelCantoLantern = LoadModel("assets/models/eldoria_canto_lantern_devbeta_021.glb");
+    if (FileExists("assets/models/eldoria_ash_burrower_boss_devbeta_021_animated.glb")) {
+        gVisuals.modelAshBurrower = LoadModel("assets/models/eldoria_ash_burrower_boss_devbeta_021_animated.glb");
+        gVisuals.animAshBurrower = LoadModelAnimations("assets/models/eldoria_ash_burrower_boss_devbeta_021_animated.glb", &gVisuals.animAshBurrowerCount);
+    } else if (FileExists("assets/models/eldoria_ash_burrower_boss_devbeta_021.glb"))
+        gVisuals.modelAshBurrower = LoadModel("assets/models/eldoria_ash_burrower_boss_devbeta_021.glb");
+    if (FileExists("assets/models/eldoria_cobalt_sentinel_boss_devbeta_021_animated.glb")) {
+        gVisuals.modelCobaltSentinel = LoadModel("assets/models/eldoria_cobalt_sentinel_boss_devbeta_021_animated.glb");
+        gVisuals.animCobaltSentinel = LoadModelAnimations("assets/models/eldoria_cobalt_sentinel_boss_devbeta_021_animated.glb", &gVisuals.animCobaltSentinelCount);
+    } else if (FileExists("assets/models/eldoria_cobalt_sentinel_boss_devbeta_021.glb"))
+        gVisuals.modelCobaltSentinel = LoadModel("assets/models/eldoria_cobalt_sentinel_boss_devbeta_021.glb");
+    if (FileExists("assets/models/eldoria_ruby_archon_boss_devbeta_021_animated.glb")) {
+        gVisuals.modelRubyArchon = LoadModel("assets/models/eldoria_ruby_archon_boss_devbeta_021_animated.glb");
+        gVisuals.animRubyArchon = LoadModelAnimations("assets/models/eldoria_ruby_archon_boss_devbeta_021_animated.glb", &gVisuals.animRubyArchonCount);
+    } else if (FileExists("assets/models/eldoria_ruby_archon_boss_devbeta_021.glb"))
+        gVisuals.modelRubyArchon = LoadModel("assets/models/eldoria_ruby_archon_boss_devbeta_021.glb");
+    gVisuals.lastAshFrame = gVisuals.lastCobaltFrame = gVisuals.lastRubyFrame = -1;
+#endif
+    if (gVisuals.modelCantoLantern.meshCount == 0)
+        TraceLog(LOG_WARNING, "ELDORIA: modelo da lanterna ausente; fallback geométrico ativo.");
+    if (gVisuals.modelAshBurrower.meshCount == 0)
+        TraceLog(LOG_WARNING, "ELDORIA: modelo do Escavador ausente; fallback geométrico ativo.");
+    if (gVisuals.modelCobaltSentinel.meshCount == 0)
+        TraceLog(LOG_WARNING, "ELDORIA: modelo do Vigia ausente; fallback geométrico ativo.");
+    if (gVisuals.modelRubyArchon.meshCount == 0)
+        TraceLog(LOG_WARNING, "ELDORIA: modelo do Arconte ausente; fallback geométrico ativo.");
     gVisualAssetsReady = gVisuals.modelBeveledCube.meshCount > 0 &&
         gVisuals.modelBeveledCube.materialCount > 0 &&
         gVisuals.modelBeveledCube.materials != NULL &&
@@ -264,6 +314,16 @@ static void UnloadVisualAssets(void)
     for (int i = 0; i < 8; ++i) if (IsTextureValid(gVisuals.texMaterialTiles[i])) UnloadTexture(gVisuals.texMaterialTiles[i]);
     for (int i = 0; i < 20; i++) if (IsTextureValid(gVisuals.texFaces[i])) UnloadTexture(gVisuals.texFaces[i]);
     if (gVisuals.modelBeveledCube.meshCount > 0) UnloadModel(gVisuals.modelBeveledCube);
+    if (gVisuals.modelCantoLantern.meshCount > 0) UnloadModel(gVisuals.modelCantoLantern);
+    if (gVisuals.modelAshBurrower.meshCount > 0) UnloadModel(gVisuals.modelAshBurrower);
+    if (gVisuals.modelCobaltSentinel.meshCount > 0) UnloadModel(gVisuals.modelCobaltSentinel);
+    if (gVisuals.modelRubyArchon.meshCount > 0) UnloadModel(gVisuals.modelRubyArchon);
+    if (gVisuals.animAshBurrower != NULL && gVisuals.animAshBurrowerCount > 0)
+        UnloadModelAnimations(gVisuals.animAshBurrower, gVisuals.animAshBurrowerCount);
+    if (gVisuals.animCobaltSentinel != NULL && gVisuals.animCobaltSentinelCount > 0)
+        UnloadModelAnimations(gVisuals.animCobaltSentinel, gVisuals.animCobaltSentinelCount);
+    if (gVisuals.animRubyArchon != NULL && gVisuals.animRubyArchonCount > 0)
+        UnloadModelAnimations(gVisuals.animRubyArchon, gVisuals.animRubyArchonCount);
     gVisuals = (EldoriaVisuals){0};
     gVisualAssetsReady = false;
 }
@@ -690,14 +750,58 @@ static void UpdateFirstPersonLook(EldoriaGame *game)
     if (p->yaw < -PI) p->yaw += 2.0f * PI;
 }
 
+static bool PlayerBlockedByBuild(const EldoriaGame *game, Vector3 position)
+{
+    for (int i = 0; i < game->world.buildingCount; ++i) {
+        const EldoriaBuilding *b = &game->world.buildings[i];
+        if (!b->active || (b->kind != ELDORIA_BUILDING_FOUNDATION &&
+            b->kind != ELDORIA_BUILDING_WALL && b->kind != ELDORIA_BUILDING_PILLAR &&
+            b->kind != ELDORIA_BUILDING_WORKBENCH)) continue;
+        float halfX = b->size.x * 0.5f + ELDORIA_PLAYER_RADIUS;
+        float halfZ = b->size.z * 0.5f + ELDORIA_PLAYER_RADIUS;
+        if (fabsf(position.x - b->position.x) < halfX &&
+            fabsf(position.z - b->position.z) < halfZ) return true;
+    }
+    return false;
+}
+
 static void UpdatePlayer(EldoriaGame *game, float dt)
 {
     EldoriaPlayer *p = &game->player;
     if (game->primeUnlocked) { p->health = p->maxHealth; p->stamina = p->maxStamina; }
-    Vector2 m = game->input.move; if (Vector2Length(m) > 1) m = Vector2Normalize(m);
-    float speed = game->input.sprint && p->stamina > 0 ? 5.6f : 3.5f; p->stamina = ClampFloat(p->stamina + ((game->input.sprint && Vector2Length(m)>0) ? -18.f : 24.f) * dt, 0, p->maxStamina);
-    Vector3 forward = {sinf(p->yaw),0,cosf(p->yaw)}, right = {forward.z,0,-forward.x}; p->velocity = Vector3Scale(Vector3Add(Vector3Scale(right,m.x),Vector3Scale(forward,m.y)), speed); p->position = Vector3Add(p->position, Vector3Scale(p->velocity,dt));
-    p->position.x = ClampFloat(p->position.x,-28,28); p->position.z = ClampFloat(p->position.z,-25,31); p->position.y = RealmGround(game->world.realm,p->position.x,p->position.z)+1;
+    Vector2 m = game->input.move;
+    float inputLength = Vector2Length(m);
+    if (inputLength > 1.0f) m = Vector2Scale(m, 1.0f / inputLength);
+    bool sprinting = game->input.sprint && p->stamina > 0.0f && inputLength > 0.01f;
+    float speed = sprinting ? 5.6f : 3.5f;
+    p->stamina = ClampFloat(p->stamina + (sprinting ? -18.0f : 24.0f) * dt, 0.0f, p->maxStamina);
+    Vector3 forward = {sinf(p->yaw), 0, cosf(p->yaw)};
+    Vector3 right = {forward.z, 0, -forward.x};
+    Vector3 direction = Vector3Add(Vector3Scale(right, m.x), Vector3Scale(forward, m.y));
+    Vector3 targetVelocity = Vector3Scale(direction, speed);
+    float response = inputLength > 0.01f ? 16.0f : 11.0f;
+    float blend = 1.0f - expf(-response * dt);
+    p->velocity.x += (targetVelocity.x - p->velocity.x) * blend;
+    p->velocity.z += (targetVelocity.z - p->velocity.z) * blend;
+    p->velocity.y = 0.0f;
+
+    Vector3 delta = Vector3Scale(p->velocity, dt);
+    Vector3 candidate = Vector3Add(p->position, delta);
+    if (!PlayerBlockedByBuild(game, candidate)) p->position = candidate;
+    else {
+        Vector3 xOnly = Vector3Add(p->position, (Vector3){delta.x, 0, 0});
+        if (!PlayerBlockedByBuild(game, xOnly)) p->position = xOnly;
+        else p->velocity.x = 0.0f;
+        Vector3 zOnly = Vector3Add(p->position, (Vector3){0, 0, delta.z});
+        if (!PlayerBlockedByBuild(game, zOnly)) p->position = zOnly;
+        else p->velocity.z = 0.0f;
+    }
+    float oldX = p->position.x, oldZ = p->position.z;
+    p->position.x = ClampFloat(p->position.x, -28.0f, 28.0f);
+    p->position.z = ClampFloat(p->position.z, -25.0f, 31.0f);
+    if (p->position.x != oldX) p->velocity.x = 0.0f;
+    if (p->position.z != oldZ) p->velocity.z = 0.0f;
+    p->position.y = RealmGround(game->world.realm, p->position.x, p->position.z) + 1.0f;
 }
 
 static void EnterRealm(EldoriaGame *game, EldoriaRealm realm)
@@ -920,6 +1024,19 @@ static void DrawResource(const EldoriaResourceNode *n)
     DrawBeveledCube(n->position, (Vector3){0.6f, 0.6f, 0.6f}, c, tex);
 }
 
+static void UpdateBossAnimation(Model model, ModelAnimation *animations, int animationCount,
+                                int animationIndex, float clock, int *lastFrame)
+{
+    if (animations == NULL || animationIndex < 0 || animationIndex >= animationCount) return;
+    ModelAnimation animation = animations[animationIndex];
+    if (animation.frameCount <= 0 || !IsModelAnimationValid(model, animation)) return;
+    int frame = (int)(clock * 24.0f) % animation.frameCount;
+    if (frame != *lastFrame) {
+        UpdateModelAnimation(model, animation, frame);
+        *lastFrame = frame;
+    }
+}
+
 static void DrawEnemy(const EldoriaEnemy *e)
 {
     float s = e->boss ? 1.7f : 1.0f;
@@ -928,7 +1045,30 @@ static void DrawEnemy(const EldoriaEnemy *e)
     if(e->kind==ELDORIA_ENTITY_SENTINELA||e->kind==ELDORIA_ENTITY_BOSS_COBALTO) body=COBALT;
     if(e->kind==ELDORIA_ENTITY_BRASA||e->kind==ELDORIA_ENTITY_BOSS_FORNALHA) body=RUBY;
     
-    DrawCharacter(e->position, 0.0f, body, 0, s);
+    if (e->kind == ELDORIA_ENTITY_BOSS_ESCAVADOR && gVisuals.modelAshBurrower.meshCount > 0) {
+        UpdateBossAnimation(gVisuals.modelAshBurrower, gVisuals.animAshBurrower,
+            gVisuals.animAshBurrowerCount, 0, (float)GetTime(), &gVisuals.lastAshFrame);
+        float yaw = atan2f(e->velocity.x, e->velocity.z) * RAD2DEG;
+        float bob = sinf(e->phaseTimer * 2.4f) * 0.045f;
+        DrawModelEx(gVisuals.modelAshBurrower, Vector3Add(e->position,(Vector3){0,bob-0.45f,0}),
+            (Vector3){0,1,0}, yaw, (Vector3){1.65f,1.65f,1.65f}, WHITE);
+    } else if (e->kind == ELDORIA_ENTITY_BOSS_COBALTO && gVisuals.modelCobaltSentinel.meshCount > 0) {
+        int moving = Vector3Length(e->velocity) > 0.12f;
+        int animationIndex = (moving && gVisuals.animCobaltSentinelCount > 1) ? 1 : 0;
+        UpdateBossAnimation(gVisuals.modelCobaltSentinel, gVisuals.animCobaltSentinel,
+            gVisuals.animCobaltSentinelCount, animationIndex, (float)GetTime(), &gVisuals.lastCobaltFrame);
+        float yaw = atan2f(e->velocity.x, e->velocity.z) * RAD2DEG;
+        float bob = sinf(e->phaseTimer * 2.0f) * 0.05f;
+        DrawModelEx(gVisuals.modelCobaltSentinel, Vector3Add(e->position,(Vector3){0,bob-0.35f,0}),
+            (Vector3){0,1,0}, yaw, (Vector3){1.55f,1.55f,1.55f}, WHITE);
+    } else if (e->kind == ELDORIA_ENTITY_BOSS_FORNALHA && gVisuals.modelRubyArchon.meshCount > 0) {
+        UpdateBossAnimation(gVisuals.modelRubyArchon, gVisuals.animRubyArchon,
+            gVisuals.animRubyArchonCount, 0, (float)GetTime(), &gVisuals.lastRubyFrame);
+        float yaw = atan2f(e->velocity.x, e->velocity.z) * RAD2DEG;
+        float bob = sinf(e->phaseTimer * 2.2f) * 0.04f;
+        DrawModelEx(gVisuals.modelRubyArchon, Vector3Add(e->position,(Vector3){0,bob-0.4f,0}),
+            (Vector3){0,1,0}, yaw, (Vector3){1.5f,1.5f,1.5f}, WHITE);
+    } else DrawCharacter(e->position, 0.0f, body, 0, s);
 }
 
 
@@ -1026,10 +1166,22 @@ static void DrawWorld(const EldoriaGame *g)
             DrawCircle3D(core,1.05f,(Vector3){1,0,0},90,b->color);
             DrawCircle3D(core,.72f,(Vector3){1,0,0},90,ColorAlpha(b->color,.6f));
             DrawBeveledCube(core, (Vector3){0.8f, 0.8f, 0.8f}, ColorAlpha(b->color,.7f), gVisuals.texAurora);
+        } else if (b->kind == ELDORIA_BUILDING_LANTERN) {
+            Vector3 core = Vector3Add(b->position, (Vector3){0, 0.72f, 0});
+            float pulse = 0.5f + 0.5f * sinf((float)GetTime() * 2.3f);
+            if (gVisuals.modelCantoLantern.meshCount > 0)
+                DrawModelEx(gVisuals.modelCantoLantern, b->position, (Vector3){0,1,0}, 0.0f,
+                    (Vector3){1.0f,1.0f,1.0f}, WHITE);
+            else {
+                DrawBeveledCube(b->position, b->size, b->color, gVisuals.texWood);
+                DrawBeveledCube(core, (Vector3){0.4f,0.4f,0.4f}, w->restoredLanterns ? AMBER : AURORA, gVisuals.texAurora);
+            }
+            Color glow = w->restoredLanterns ? AMBER : AURORA;
+            DrawCircle3D(Vector3Add(core,(Vector3){0,-0.30f,0}), 0.72f + pulse*0.10f,
+                (Vector3){1,0,0}, 90, ColorAlpha(glow, 0.24f));
+            DrawSphere(core, 0.10f + pulse*0.06f, ColorAlpha(glow, 0.82f));
         } else {
             DrawBeveledCube(b->position, b->size, b->color, gVisuals.texWood);
-            if(b->kind==ELDORIA_BUILDING_LANTERN)
-                DrawBeveledCube(Vector3Add(b->position,(Vector3){0,1.15f,0}), (Vector3){0.4f, 0.4f, 0.4f}, w->restoredLanterns?AMBER:DARKGRAY, gVisuals.texAurora);
         }
     }
     for(int i=0;i<w->npcCount;i++){
@@ -1497,7 +1649,7 @@ static void DrawMainMenu(const EldoriaGame *g)
     DrawRectangleGradientV(0, 0, w, h, (Color){24,64,70,255}, (Color){10,21,29,255});
     for (int i = 0; i < 20; ++i) DrawCircle((i * 173) % w, 55 + (i * 97) % h, 1.5f, ColorAlpha(AURORA, 0.22f));
     DrawText("ELDORIA", 86, 106, 64, IVORY);
-    DrawText("ECOS DAS TRÊS FENDAS  •  v0.2.0", 91, 178, 18, AURORA);
+    DrawText("ECOS DAS TRÊS FENDAS  •  devbeta 0.2.1", 91, 178, 18, AURORA);
     DrawText("RAYCAST CORP", 91, 210, 14, AMBER);
     for (int i = 0; i < 7; ++i) {
         int y = 250 + i * 42;

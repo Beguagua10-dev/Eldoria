@@ -38,7 +38,7 @@ target_include_directories(main PRIVATE
     "${ELDORIA_NATIVE_ROOT}/include"
     "${ANDROID_NDK}/sources/android/native_app_glue"
 )
-target_compile_definitions(main PRIVATE ELDORIA_PROFILE=0 PLATFORM_ANDROID ELDORIA_VERSION="0.2.0")
+target_compile_definitions(main PRIVATE ELDORIA_PROFILE=0 PLATFORM_ANDROID ELDORIA_VERSION="devbeta 0.2.1")
 target_compile_options(main PRIVATE -Wall -Wextra -Wpedantic -Wshadow)
 target_link_libraries(main PRIVATE next_engine raylib log android EGL GLESv2 OpenSLES m dl)
 

@@ -2,6 +2,7 @@
 #include "next_engine/ne_core.h"
 #include <assert.h>
 #include <stdio.h>
+#include <math.h>
 #include <string.h>
 
 static void test_math(void) {
@@ -24,6 +25,20 @@ static void test_physics(void) {
     int hit=-1; Vector3 point, normal;
     assert(ne_physics_ray_cast(&w, (Vector3){0,3,0}, (Vector3){0,-1,0}, 5.0f, &hit, &point, &normal));
     assert(hit==id); assert(normal.y>0.9f);
+
+    NePhysicsWorld collisionWorld; ne_physics_init(&collisionWorld, (Vector3){0,-9.81f,0});
+    NeBody wall = {0}; wall.type=NE_BODY_STATIC; wall.position=(Vector3){1,0.85f,0}; wall.halfExtents=(Vector3){0.25f,0.85f,2};
+    assert(ne_physics_add_body(&collisionWorld, wall) == 0);
+    NeCharacterController controller; ne_character_init(&controller, (Vector3){0,0,0}, 0.35f, 1.7f);
+    ne_character_move(&controller, &collisionWorld, (Vector3){1,0,0.5f});
+    assert(fabsf(controller.position.x) < 0.001f);
+    assert(controller.position.z > 0.49f);
+
+    NePhysicsWorld impulseWorld; ne_physics_init(&impulseWorld, (Vector3){0,0,0});
+    NeBody body = {0}; body.type=NE_BODY_DYNAMIC; body.inverseMass=0.5f; body.gravityScale=0;
+    int impulseId=ne_physics_add_body(&impulseWorld, body); assert(impulseId==0);
+    ne_physics_apply_impulse(&impulseWorld, impulseId, (Vector3){4,0,0});
+    assert(ne_physics_body(&impulseWorld, impulseId)->velocity.x > 1.99f);
 }
 static int g_count;
 static void job(void *user, int index) { int *arr=(int*)user; arr[index]=index*index; }
