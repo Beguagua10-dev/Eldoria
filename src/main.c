@@ -4,6 +4,7 @@
 #endif
 #include "raylib.h"
 #include "raymath.h"
+#include "eldoria/combat.h"
 #include "eldoria/config.h"
 #include "eldoria/types.h"
 #include "eldoria/net.h"
@@ -13,6 +14,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(PLATFORM_IOS)
+extern const char *GetIOSDocumentsPath(void);
+#endif
 #if defined(_WIN32)
 /* windows.h agrega os headers Win32 e define corretamente a arquitetura do SDK. */
 #define Rectangle Win32Rectangle
@@ -93,6 +97,9 @@ static bool gWorldShaderReady = false;
 static float gShaderTime = 0.0f;
 static EldoriaNetwork gNetwork = {0};
 static NeEngine gNextEngine = {0};
+static EldoriaGame gAppGame = {0};
+static float gFrameAccumulator = 0.0f;
+static bool gAppInitialized = false;
 static char gNetworkAddress[64] = "127.0.0.1";
 static char gNetworkPort[8] = "27815";
 static int gNetworkField = 0;
@@ -118,11 +125,15 @@ typedef struct EldoriaTouchState {
     bool previousPet;
     bool nowSprint;
     bool previousSprint;
+    bool nowDodge;
+    bool previousDodge;
     Vector2 move;
     Vector2 lookDelta;
 } EldoriaTouchState;
 
 static EldoriaTouchState gTouch = {0};
+static EldoriaCombatState gCombat = {0};
+static bool gDodgeRequested = false;
 
 static bool LoadGame(EldoriaGame *g);
 static bool SaveGame(const EldoriaGame *g);
@@ -439,9 +450,23 @@ static void DefaultSettings(EldoriaSettings *settings)
     settings->highQuality = false;
 }
 
+static void MakeWritableFilePath(char *out, size_t capacity, const char *filename)
+{
+#if defined(PLATFORM_IOS)
+    const char *documents = GetIOSDocumentsPath();
+    if (documents != NULL && documents[0] != '\0') {
+        snprintf(out, capacity, "%s/%s", documents, filename);
+        return;
+    }
+#endif
+    snprintf(out, capacity, "%s", filename);
+}
+
 static void SaveSettings(const EldoriaSettings *settings)
 {
-    FILE *file = fopen("eldoria_settings.cfg", "wb");
+    char path[512];
+    MakeWritableFilePath(path, sizeof(path), "eldoria_settings.cfg");
+    FILE *file = fopen(path, "wb");
     if (file == NULL) return;
     fprintf(file, "shader=%d\nquality=%d\npath=%s\n", settings->shaderEnabled ? 1 : 0, settings->highQuality ? 1 : 0, settings->shaderPath);
     fclose(file);
@@ -450,15 +475,19 @@ static void SaveSettings(const EldoriaSettings *settings)
 static void LoadSettings(EldoriaSettings *settings)
 {
     DefaultSettings(settings);
-    FILE *file = fopen("eldoria_settings.cfg", "rb");
+    char path[512];
+    MakeWritableFilePath(path, sizeof(path), "eldoria_settings.cfg");
+    FILE *file = fopen(path, "rb");
     if (file == NULL) return;
     char line[320];
     while (fgets(line, sizeof(line), file) != NULL) {
         if (strncmp(line, "shader=1", 8) == 0) settings->shaderEnabled = true;
         if (strncmp(line, "quality=1", 9) == 0) settings->highQuality = true;
         if (strncmp(line, "path=", 5) == 0) {
-            snprintf(settings->shaderPath, sizeof(settings->shaderPath), "%s", line + 5);
-            settings->shaderPath[strcspn(settings->shaderPath, "\r\n")] = '\0';
+            size_t pathLength = strcspn(line + 5, "\r\n");
+            if (pathLength >= sizeof(settings->shaderPath)) pathLength = sizeof(settings->shaderPath) - 1;
+            memcpy(settings->shaderPath, line + 5, pathLength);
+            settings->shaderPath[pathLength] = '\0';
         }
     }
     fclose(file);
@@ -611,6 +640,8 @@ static void PopulateRealm(EldoriaGame *game, EldoriaRealm realm)
 
 static void InitGame(EldoriaGame *game)
 {
+    memset(&gCombat, 0, sizeof(gCombat));
+    gDodgeRequested = false;
     memset(game, 0, sizeof(*game)); game->world.seed = ELDORIA_WORLD_SEED; game->world.timeOfDay = .32f;
     game->player.position = (Vector3){0, TerrainHeight(0,0)+1, 0}; game->player.health = game->player.maxHealth = 100; game->player.stamina = game->player.maxStamina = 100; game->player.level = 1; game->player.armorTier = 0;
     AddItem(&game->player, ELDORIA_RESOURCE_WOOD, 6); AddItem(&game->player, ELDORIA_RESOURCE_STONE, 4); AddItem(&game->player, ELDORIA_RESOURCE_BERRY, 2);
@@ -619,7 +650,8 @@ static void InitGame(EldoriaGame *game)
 
 static Rectangle TouchAttackRect(void) { int w = GetScreenWidth(), h = GetScreenHeight(); return (Rectangle){(float)(w - 164), (float)(h - 190), 108, 108}; }
 static Rectangle TouchInteractRect(void) { int w = GetScreenWidth(), h = GetScreenHeight(); return (Rectangle){(float)(w - 270), (float)(h - 130), 68, 68}; }
-static Rectangle TouchBuildRect(void) { int w = GetScreenWidth(), h = GetScreenHeight(); return (Rectangle){(float)(w - 330), (float)(h - 220), 68, 68}; }
+static Rectangle TouchBuildRect(void) { int w = GetScreenWidth(), h = GetScreenHeight(); return (Rectangle){(float)(w - 420), (float)(h - 220), 68, 68}; }
+static Rectangle TouchDodgeRect(void) { int w = GetScreenWidth(), h = GetScreenHeight(); return (Rectangle){(float)(w - 330), (float)(h - 220), 68, 68}; }
 static Rectangle TouchInventoryRect(void) { int w = GetScreenWidth(), h = GetScreenHeight(); return (Rectangle){(float)(w - 160), (float)(h - 300), 68, 68}; }
 static Rectangle TouchCraftingRect(void) { int w = GetScreenWidth(), h = GetScreenHeight(); return (Rectangle){(float)(w - 250), (float)(h - 300), 68, 68}; }
 static Rectangle TouchPetRect(void) { int w = GetScreenWidth(), h = GetScreenHeight(); return (Rectangle){(float)(w - 420), (float)(h - 126), 68, 68}; }
@@ -643,6 +675,7 @@ static void UpdateTouchFrame(void)
     gTouch.previousCrafting = gTouch.nowCrafting;
     gTouch.previousPet = gTouch.nowPet;
     gTouch.previousSprint = gTouch.nowSprint;
+    gTouch.previousDodge = gTouch.nowDodge;
     gTouch.nowAny = GetTouchPointCount() > 0;
     gTouch.nowAttack = TouchAnyPointIn(TouchAttackRect());
     gTouch.nowInteract = TouchAnyPointIn(TouchInteractRect());
@@ -651,6 +684,7 @@ static void UpdateTouchFrame(void)
     gTouch.nowCrafting = TouchAnyPointIn(TouchCraftingRect());
     gTouch.nowPet = TouchAnyPointIn(TouchPetRect());
     gTouch.nowSprint = TouchAnyPointIn(TouchSprintRect());
+    gTouch.nowDodge = TouchAnyPointIn(TouchDodgeRect());
 
     gTouch.move = (Vector2){0, 0};
     int width = GetScreenWidth(), height = GetScreenHeight();
@@ -704,6 +738,8 @@ static EldoriaInput ReadInput(bool readMouse)
     in.look = readMouse ? GetMouseDelta() : (Vector2){0, 0};
     in.look = Vector2Add(in.look, gTouch.lookDelta);
     in.sprint = IsKeyDown(KEY_LEFT_SHIFT) || gTouch.nowSprint;
+    gDodgeRequested = gDodgeRequested || IsKeyPressed(KEY_Q) || IsKeyPressed(KEY_LEFT_CONTROL) ||
+        (gTouch.nowDodge && !gTouch.previousDodge);
     in.attackPressed = IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || IsKeyPressed(KEY_F) || (gTouch.nowAttack && !gTouch.previousAttack);
     in.interactPressed = IsKeyPressed(KEY_E) || (gTouch.nowInteract && !gTouch.previousInteract);
     in.buildPressed = IsKeyPressed(KEY_B) || (gTouch.nowBuild && !gTouch.previousBuild);
@@ -718,6 +754,11 @@ static bool TouchTapped(void) { return gTouch.nowAny && !gTouch.previousAny; }
 
 static void UpdateCursorCapture(EldoriaGame *game)
 {
+#if defined(PLATFORM_IOS)
+    game->cursorCaptured = false;
+    game->discardNextMouseDelta = false;
+    return;
+#endif
     bool wantsCapture = game->state == ELDORIA_STATE_PLAYING;
     if (wantsCapture && !game->cursorCaptured) {
         DisableCursor();
@@ -770,6 +811,17 @@ static void UpdatePlayer(EldoriaGame *game, float dt)
     EldoriaPlayer *p = &game->player;
     if (game->primeUnlocked) { p->health = p->maxHealth; p->stamina = p->maxStamina; }
     Vector2 m = game->input.move;
+    if (gDodgeRequested) {
+        gDodgeRequested = false;
+        if (EldoriaCombatTryDodge(&gCombat, &p->stamina, p->maxStamina)) {
+            Vector3 forward = {sinf(p->yaw), 0, cosf(p->yaw)};
+            Vector3 right = {forward.z, 0, -forward.x};
+            Vector3 direction = Vector3Add(Vector3Scale(right, m.x), Vector3Scale(forward, m.y));
+            if (Vector3Length(direction) < 0.1f) direction = forward;
+            gCombat.dodgeDirection = Vector3Normalize(direction);
+            SetMessage(game, "Esquiva! Janela de invulnerabilidade ativa.");
+        } else if (p->stamina < p->maxStamina * 0.28f) SetMessage(game, "Fôlego insuficiente para esquivar.");
+    }
     float inputLength = Vector2Length(m);
     if (inputLength > 1.0f) m = Vector2Scale(m, 1.0f / inputLength);
     bool sprinting = game->input.sprint && p->stamina > 0.0f && inputLength > 0.01f;
@@ -780,6 +832,10 @@ static void UpdatePlayer(EldoriaGame *game, float dt)
     Vector3 direction = Vector3Add(Vector3Scale(right, m.x), Vector3Scale(forward, m.y));
     Vector3 targetVelocity = Vector3Scale(direction, speed);
     float response = inputLength > 0.01f ? 16.0f : 11.0f;
+    if (gCombat.dodgeTimer > 0.0f) {
+        targetVelocity = Vector3Scale(gCombat.dodgeDirection, 11.0f);
+        response = 28.0f;
+    }
     float blend = 1.0f - expf(-response * dt);
     p->velocity.x += (targetVelocity.x - p->velocity.x) * blend;
     p->velocity.z += (targetVelocity.z - p->velocity.z) * blend;
@@ -851,25 +907,81 @@ static void UnlockPrimeMode(EldoriaGame *game)
     SaveGame(game);
 }
 
+static int GrantExperience(EldoriaGame *game, int amount)
+{
+    int gained = EldoriaCombatGrantExperience(&game->player, amount);
+    if (gained > 0) SetMessage(game, TextFormat("Nível %d! Vida e fôlego máximos aumentaram.", game->player.level));
+    return gained;
+}
+
 static void RewardBoss(EldoriaGame *game, EldoriaEntityKind kind)
 {
-    EldoriaPlayer *p=&game->player; game->world.bossDefeated[game->world.realm]=true; p->experience+=220;
+    EldoriaPlayer *p=&game->player; game->world.bossDefeated[game->world.realm]=true; int levelsGained=GrantExperience(game,220);
     if(kind==ELDORIA_ENTITY_BOSS_ESCAVADOR){AddItem(p,ELDORIA_RESOURCE_IRON,8);SetQuest(game,ELDORIA_QUEST_COBALT);SetMessage(game,"Escavador vencido. A Fenda de Cobalto despertou.");}
     else if(kind==ELDORIA_ENTITY_BOSS_COBALTO){AddItem(p,ELDORIA_RESOURCE_COBALT,8);SetQuest(game,ELDORIA_QUEST_FURNACE);SetMessage(game,"Vigia vencido. A Fornalha Rubra foi liberada.");}
     else {AddItem(p,ELDORIA_RESOURCE_RUBYCORE,3);SetQuest(game,ELDORIA_QUEST_COMPLETE);BeginEnding(game);}
+    if (levelsGained > 0 && game->state != ELDORIA_STATE_ENDING) SetMessage(game, TextFormat("Chefe derrotado! Nível %d: vida e fôlego ampliados.", p->level));
 }
 
 static void TryAttack(EldoriaGame *game)
 {
     PlaySfx(gAudio.attack);
-    Vector3 facing={sinf(game->player.yaw),0,cosf(game->player.yaw)}; float damage=game->primeUnlocked?999999.f:(13.f+game->player.weaponTier*7.f);
-    for(int i=0;i<game->world.enemyCount;i++){EldoriaEnemy *e=&game->world.enemies[i];if(!e->active)continue;Vector3 to=Vector3Subtract(e->position,game->player.position);float d=Vector3Length(to);if(d<ELDORIA_ATTACK_RANGE + (e->boss ? .4f : 0.0f)&&Vector3DotProduct(Vector3Normalize(to),facing)>.1f){e->health-=damage;if(e->health<=0){e->active=false;PlaySfx(gAudio.hit);if(e->boss)RewardBoss(game,e->kind);else{game->player.experience+=30;AddItem(&game->player,ELDORIA_RESOURCE_BERRY,1);SetMessage(game,"Inimigo derrotado.");}}else SetMessage(game,e->boss?"O golpe rachou a couraça do boss.":"Golpe certeiro.");return;}}
+    Vector3 facing={sinf(game->player.yaw),0,cosf(game->player.yaw)};
+    float comboMultiplier = EldoriaCombatNextCombo(&gCombat);
+    float damage = game->primeUnlocked ? 999999.f : (13.f + game->player.weaponTier * 7.f) * comboMultiplier;
+    for (int i=0; i<game->world.enemyCount; ++i) {
+        EldoriaEnemy *e=&game->world.enemies[i];
+        if (!e->active) continue;
+        Vector3 to=Vector3Subtract(e->position,game->player.position);
+        float d=Vector3Length(to);
+        if (d < ELDORIA_ATTACK_RANGE + (e->boss ? .4f : 0.0f) && Vector3DotProduct(Vector3Normalize(to),facing)>.1f) {
+            e->health -= damage;
+            if (e->health <= 0) {
+                e->active=false; PlaySfx(gAudio.hit);
+                if (e->boss) RewardBoss(game,e->kind);
+                else {
+                    int levelsGained=GrantExperience(game,30);
+                    AddItem(&game->player,ELDORIA_RESOURCE_BERRY,1);
+                    if (levelsGained == 0) SetMessage(game,"Inimigo derrotado.");
+                    else SetMessage(game,TextFormat("Nível %d! Seu vigor aumentou.",game->player.level));
+                }
+            } else SetMessage(game,TextFormat("Combo %d! %s",gCombat.comboStep,e->boss?"A couraça do chefe rachou.":"Golpe certeiro."));
+            return;
+        }
+    }
     SetMessage(game,"O golpe encontra apenas o ar.");
 }
 
 static void UpdateEnemies(EldoriaGame *game,float dt)
 {
-    for(int i=0;i<game->world.enemyCount;i++){EldoriaEnemy *e=&game->world.enemies[i];if(!e->active)continue;Vector3 to=Vector3Subtract(game->player.position,e->position);float d=Vector3Length(to);float speed=(e->boss?1.72f:1.22f)*RealmThreat(game->world.realm); if(e->kind==ELDORIA_ENTITY_SENTINELA)speed=1.7f*RealmThreat(game->world.realm); if(e->kind==ELDORIA_ENTITY_BRASA)speed=2.f*RealmThreat(game->world.realm);e->attackCooldown-=dt;e->phaseTimer+=dt;if(d<10.f)e->velocity=Vector3Scale(Vector3Normalize(to),speed);else {e->velocity=(Vector3){sinf(e->phaseTimer*.7f)*.4f,0,cosf(e->phaseTimer*.5f)*.4f};}if(d<(e->boss?1.8f:1.3f)&&e->attackCooldown<=0){float hit=e->boss?(17.f*RealmThreat(game->world.realm)):(9.f*RealmThreat(game->world.realm));if(e->kind==ELDORIA_ENTITY_BRASA)hit*=1.18f;if(!game->primeUnlocked)hit*=1.0f-ArmorDefense(game->player.armorTier);game->player.health=ClampFloat(game->player.health-hit,0,game->player.maxHealth);PlaySfx(gAudio.hurt);e->attackCooldown = e->boss ? .78f : 1.12f;SetMessage(game,e->boss?"A arena estremece sob o ataque do boss.":"A criatura acertou você.");}e->position=Vector3Add(e->position,Vector3Scale(e->velocity,dt));e->position.y=RealmGround(game->world.realm,e->position.x,e->position.z)+(e->boss?1.1f:.6f);}
+    for (int i=0; i<game->world.enemyCount; ++i) {
+        EldoriaEnemy *e=&game->world.enemies[i];
+        if (!e->active) continue;
+        Vector3 to=Vector3Subtract(game->player.position,e->position);
+        float d=Vector3Length(to);
+        bool enraged=EldoriaBossIsEnraged(e->boss,e->health,e->maxHealth);
+        float speed=(e->boss?1.72f:1.22f)*RealmThreat(game->world.realm)*(enraged?1.38f:1.0f);
+        if(e->kind==ELDORIA_ENTITY_SENTINELA)speed=1.7f*RealmThreat(game->world.realm);
+        if(e->kind==ELDORIA_ENTITY_BRASA)speed=2.f*RealmThreat(game->world.realm);
+        e->attackCooldown-=dt;
+        e->phaseTimer+=dt;
+        if(d<10.f)e->velocity=Vector3Scale(Vector3Normalize(to),speed);
+        else e->velocity=(Vector3){sinf(e->phaseTimer*.7f)*.4f,0,cosf(e->phaseTimer*.5f)*.4f};
+        if(d<(e->boss?1.8f:1.3f)&&e->attackCooldown<=0){
+            float hit=e->boss?(17.f*RealmThreat(game->world.realm)):(9.f*RealmThreat(game->world.realm));
+            if(e->kind==ELDORIA_ENTITY_BRASA)hit*=1.18f;
+            if(enraged)hit*=1.35f;
+            if(!game->primeUnlocked)hit*=1.0f-ArmorDefense(game->player.armorTier);
+            if (!EldoriaCombatIsInvulnerable(&gCombat)) {
+                game->player.health=ClampFloat(game->player.health-hit,0,game->player.maxHealth);
+                PlaySfx(gAudio.hurt);
+                SetMessage(game,e->boss?(enraged?"O chefe enfurecido golpeia sem pausa!":"A arena estremece sob o ataque do chefe."):"A criatura acertou você.");
+            }
+            e->attackCooldown=e->boss?(enraged?.54f:.78f):1.12f;
+        }
+        e->position=Vector3Add(e->position,Vector3Scale(e->velocity,dt));
+        e->position.y=RealmGround(game->world.realm,e->position.x,e->position.z)+(e->boss?1.1f:.6f);
+    }
 }
 
 static void UpdateNPCs(EldoriaGame *game,float dt){for(int i=0;i<game->world.npcCount;i++){EldoriaNPC *n=&game->world.npcs[i];n->routineClock+=dt;n->position.x=n->home.x+cosf(n->routineClock*.35f)*.8f;n->position.z=n->home.z+sinf(n->routineClock*.35f)*.8f;n->position.y=RealmGround(game->world.realm,n->position.x,n->position.z)+.9f;}}
@@ -1069,6 +1181,11 @@ static void DrawEnemy(const EldoriaEnemy *e)
         DrawModelEx(gVisuals.modelRubyArchon, Vector3Add(e->position,(Vector3){0,bob-0.4f,0}),
             (Vector3){0,1,0}, yaw, (Vector3){1.5f,1.5f,1.5f}, WHITE);
     } else DrawCharacter(e->position, 0.0f, body, 0, s);
+    if (EldoriaBossIsEnraged(e->boss, e->health, e->maxHealth)) {
+        float pulse = 0.5f + 0.5f * sinf((float)GetTime() * 8.0f);
+        DrawCircle3D(Vector3Add(e->position,(Vector3){0,-0.96f,0}), 1.15f + pulse*0.16f,
+            (Vector3){1,0,0}, 90.0f, ColorAlpha(RUBY,0.55f));
+    }
 }
 
 
@@ -1199,7 +1316,7 @@ static void DrawWorld(const EldoriaGame *g)
 
 static void DrawTouchControls(void)
 {
-#if defined(PLATFORM_ANDROID)
+#if defined(PLATFORM_ANDROID) || defined(PLATFORM_IOS)
     bool enabled = true;
 #else
     bool enabled = GetTouchPointCount() > 0;
@@ -1213,10 +1330,11 @@ static void DrawTouchControls(void)
     DrawCircleV(knob, 30, ColorAlpha(AURORA, 0.65f));
     DrawText("MOVER", (int)moveCenter.x - 29, (int)moveCenter.y + 88, 11, ColorAlpha(IVORY, 0.78f));
 
-    Rectangle attack = TouchAttackRect(), interact = TouchInteractRect(), build = TouchBuildRect(), inventory = TouchInventoryRect(), crafting = TouchCraftingRect(), pet = TouchPetRect(), sprint = TouchSprintRect();
+    Rectangle attack = TouchAttackRect(), interact = TouchInteractRect(), build = TouchBuildRect(), dodge = TouchDodgeRect(), inventory = TouchInventoryRect(), crafting = TouchCraftingRect(), pet = TouchPetRect(), sprint = TouchSprintRect();
     DrawRectangleRounded(attack, 0.35f, 12, ColorAlpha(RUBY, 0.76f)); DrawText("ATQ", (int)attack.x + 30, (int)attack.y + 43, 18, IVORY);
     DrawRectangleRounded(interact, 0.35f, 12, ColorAlpha(AMBER, 0.70f)); DrawText("E", (int)interact.x + 28, (int)interact.y + 22, 22, IVORY); DrawText("USAR", (int)interact.x + 12, (int)interact.y + 45, 10, IVORY);
     DrawRectangleRounded(build, 0.35f, 12, ColorAlpha(CLAY, 0.72f)); DrawText("B", (int)build.x + 28, (int)build.y + 20, 22, IVORY); DrawText("BUILD", (int)build.x + 9, (int)build.y + 44, 10, IVORY);
+    DrawRectangleRounded(dodge, 0.35f, 12, ColorAlpha(AURORA, 0.82f)); DrawText("D", (int)dodge.x + 27, (int)dodge.y + 17, 24, IVORY); DrawText("ROLAR", (int)dodge.x + 10, (int)dodge.y + 45, 10, IVORY);
     DrawRectangleRounded(inventory, 0.35f, 12, ColorAlpha(DEEP_MOSS, 0.88f)); DrawText("TAB", (int)inventory.x + 12, (int)inventory.y + 27, 14, IVORY);
     DrawRectangleRounded(crafting, 0.35f, 12, ColorAlpha(AURORA, 0.68f)); DrawText("C", (int)crafting.x + 28, (int)crafting.y + 20, 22, IVORY); DrawText("CRAFT", (int)crafting.x + 8, (int)crafting.y + 44, 10, IVORY);
     DrawRectangleRounded(pet, 0.35f, 12, ColorAlpha(PetColor(ELDORIA_PET_AURORA_FOX), 0.72f)); DrawText("P", (int)pet.x + 28, (int)pet.y + 20, 22, IVORY); DrawText("PET", (int)pet.x + 17, (int)pet.y + 44, 10, IVORY);
@@ -1226,8 +1344,8 @@ static void DrawTouchControls(void)
 
 static void DrawHud(const EldoriaGame *g)
 {
-    int w=GetScreenWidth(),h=GetScreenHeight();Color accent=RealmAccent(g->world.realm);DrawRectangle(18,18,340,124,(Color){15,27,31,222});DrawText("ELDORIA",32,28,22,IVORY);DrawText(RealmName(g->world.realm),32,54,12,accent);DrawRectangle(32,77,225,12,(Color){54,68,68,255});DrawRectangle(32,77,(int)(225*g->player.health/g->player.maxHealth),12,CLAY);DrawText(TextFormat("Vida %d/%d  •  Nv. %d  •  Lâmina %d",(int)g->player.health,(int)g->player.maxHealth,g->player.level,g->player.weaponTier),32,94,11,IVORY);DrawText(TextFormat("Armadura: %s  •  Defesa %d%%",ArmorName(g->player.armorTier),(int)(ArmorDefense(g->player.armorTier)*100.0f)),32,111,10,ArmorColor(g->player.armorTier)); if(g->primeUnlocked) DrawText("MODO PRIME",32,128,10,AMBER);
-    DrawRectangle(w-316,18,298,132,(Color){15,27,31,222});DrawText("CONTROLES",w-296,30,14,AMBER);DrawText("WASD mover • mouse olhar",w-296,53,11,IVORY);DrawText("F / clique atacar • E interagir",w-296,70,11,IVORY);DrawText("B construir • C crafting • TAB inventário",w-296,87,11,IVORY);DrawText("F5 salvar • portais levam às dimensões",w-296,104,11,IVORY);DrawText(TextFormat("Ferro %d  Cobalto %d  Núcleo %d",CountItem(&g->player,ELDORIA_RESOURCE_IRON),CountItem(&g->player,ELDORIA_RESOURCE_COBALT),CountItem(&g->player,ELDORIA_RESOURCE_RUBYCORE)),w-296,127,11,accent); DrawText(TextFormat("Pet: %s  •  P trocar",PetName(g->pet.kind)),w-296,145,10,PetColor(g->pet.kind));
+    int w=GetScreenWidth(),h=GetScreenHeight();Color accent=RealmAccent(g->world.realm);DrawRectangle(18,18,340,144,(Color){15,27,31,222});DrawText("ELDORIA",32,28,22,IVORY);DrawText(RealmName(g->world.realm),32,54,12,accent);DrawRectangle(32,77,225,10,(Color){54,68,68,255});DrawRectangle(32,77,(int)(225*g->player.health/g->player.maxHealth),10,CLAY);DrawRectangle(32,92,225,8,(Color){54,68,68,255});DrawRectangle(32,92,(int)(225*g->player.stamina/g->player.maxStamina),8,AURORA);DrawText(TextFormat("Vida %d/%d  •  Nv. %d  •  Lâmina %d",(int)g->player.health,(int)g->player.maxHealth,g->player.level,g->player.weaponTier),32,104,11,IVORY);DrawText(TextFormat("Fôlego %d/%d",(int)g->player.stamina,(int)g->player.maxStamina),32,120,10,AURORA);DrawText(TextFormat("Armadura: %s  •  Defesa %d%%",ArmorName(g->player.armorTier),(int)(ArmorDefense(g->player.armorTier)*100.0f)),32,136,10,ArmorColor(g->player.armorTier));
+    DrawRectangle(w-316,18,298,150,(Color){15,27,31,222});DrawText("CONTROLES",w-296,30,14,AMBER);DrawText("WASD mover • mouse olhar",w-296,53,11,IVORY);DrawText("F / clique atacar • E interagir",w-296,70,11,IVORY);DrawText("Q esquivar • Shift correr • B construir",w-296,87,11,AURORA);DrawText("C crafting • TAB inventário • F5 salvar",w-296,104,11,IVORY);DrawText(TextFormat("XP %d  •  Combo x%d",g->player.experience,gCombat.comboStep),w-296,127,11,accent); DrawText(TextFormat("Pet: %s  •  P trocar",PetName(g->pet.kind)),w-296,145,10,PetColor(g->pet.kind));
     DrawRectangle(18,h-124,440,102,(Color){15,27,31,222});DrawText("QUESTA PRINCIPAL",32,h-110,12,AMBER);DrawText(g->quest.title,32,h-91,16,IVORY);DrawText(g->quest.description,32,h-69,11,accent);DrawText(g->quest.complete?"Objetivo concluído.":TextFormat("Progresso: %d/%d",g->quest.progress,g->quest.target),32,h-46,12,IVORY);
     if(g->messageTimer>0){int tw=MeasureText(g->message,16);DrawRectangle((w-tw)/2-18,h-66,tw+36,34,(Color){15,27,31,235});DrawText(g->message,(w-tw)/2,h-56,16,IVORY);}DrawText(TextFormat("%s • Seed %llu",ELDORIA_PLATFORM_NAME,(unsigned long long)g->world.seed),18,h-21,10,(Color){210,215,190,190});
 }
@@ -1649,7 +1767,7 @@ static void DrawMainMenu(const EldoriaGame *g)
     DrawRectangleGradientV(0, 0, w, h, (Color){24,64,70,255}, (Color){10,21,29,255});
     for (int i = 0; i < 20; ++i) DrawCircle((i * 173) % w, 55 + (i * 97) % h, 1.5f, ColorAlpha(AURORA, 0.22f));
     DrawText("ELDORIA", 86, 106, 64, IVORY);
-    DrawText("ECOS DAS TRÊS FENDAS  •  devbeta 0.2.1", 91, 178, 18, AURORA);
+    DrawText("ECOS DAS TRÊS FENDAS  •  devbeta 0.2.3", 91, 178, 18, AURORA);
     DrawText("RAYCAST CORP", 91, 210, 14, AMBER);
     for (int i = 0; i < 7; ++i) {
         int y = 250 + i * 42;
@@ -1687,7 +1805,9 @@ static void UpdateMainMenu(EldoriaGame *g)
 
 static bool SaveGame(const EldoriaGame *g)
 {
-    FILE *file = fopen(SAVE_PATH, "wb");
+    char path[512];
+    MakeWritableFilePath(path, sizeof(path), SAVE_PATH);
+    FILE *file = fopen(path, "wb");
     if (file == NULL) return false;
     uint32_t magic = ELDORIA_SAVE_MAGIC;
     uint32_t version = ELDORIA_SAVE_VERSION;
@@ -1698,7 +1818,9 @@ static bool SaveGame(const EldoriaGame *g)
 
 static bool LoadGame(EldoriaGame *g)
 {
-    FILE *file = fopen(SAVE_PATH, "rb");
+    char path[512];
+    MakeWritableFilePath(path, sizeof(path), SAVE_PATH);
+    FILE *file = fopen(path, "rb");
     if (file == NULL) return false;
     uint32_t magic = 0, version = 0;
     bool ok = fread(&magic, sizeof magic, 1, file) == 1 && fread(&version, sizeof version, 1, file) == 1 && magic == ELDORIA_SAVE_MAGIC;
@@ -1720,7 +1842,7 @@ static bool LoadGame(EldoriaGame *g)
     return ok;
 }
 
-int main(void)
+static bool EldoriaAppInit(void)
 {
     SetPackagedWorkingDirectory();
 #if defined(PLATFORM_ANDROID)
@@ -1735,134 +1857,175 @@ int main(void)
     TraceLog(LOG_INFO, "ELDORIA: Iniciando main...");
     NeConfig engineConfig = ne_config_default(NE_QUALITY_COMPATIBLE,
         ELDORIA_DEFAULT_WIDTH, ELDORIA_DEFAULT_HEIGHT, ELDORIA_TITLE);
+#if defined(PLATFORM_IOS)
+    engineConfig.windowWidth = 0;
+    engineConfig.windowHeight = 0;
+    engineConfig.allowResize = false;
+#endif
     engineConfig.vsync = true;
     engineConfig.targetFps = ELDORIA_TARGET_FPS;
     engineConfig.msaa = 0;
     TraceLog(LOG_INFO, "ELDORIA: Inicializando Next Engine em %dx%d...", ELDORIA_DEFAULT_WIDTH, ELDORIA_DEFAULT_HEIGHT);
-    if (!ne_init(&gNextEngine, &engineConfig)) return 1;
+    if (!ne_init(&gNextEngine, &engineConfig)) return false;
     TraceLog(LOG_INFO, "ELDORIA: Janela inicializada.");
     TraceLog(LOG_INFO, "ELDORIA: Carregando assets de áudio...");
     LoadAudioAssets();
     TraceLog(LOG_INFO, "ELDORIA: Carregando assets visuais...");
     LoadVisualAssets();
     TraceLog(LOG_INFO, "ELDORIA: Assets carregados.");
-    EldoriaGame g;
-    InitGame(&g);
+    InitGame(&gAppGame);
     EldoriaNetInit(&gNetwork);
-    LoadWorldShader(&g.settings);
-    g.state = ELDORIA_STATE_SPLASH;
-    g.introTimer = 0.0f;
-    float acc = 0.0f;
+    LoadWorldShader(&gAppGame.settings);
+    gAppGame.state = ELDORIA_STATE_SPLASH;
+    gAppGame.introTimer = 0.0f;
+    gFrameAccumulator = 0.0f;
 
-    while (!WindowShouldClose() && !g.input.quitPressed) {
+    gAppInitialized = true;
+    return true;
+}
+
+static void EldoriaAppUpdate(void)
+{
+    if (!gAppInitialized) return;
         ne_tick(&gNextEngine);
         float dt = ClampFloat(gNextEngine.deltaTime, 0.0f, 0.1f);
         UpdateTouchFrame();
         BeginDrawing();
         ClearBackground((Color){10, 20, 27, 255});
 
-        if (g.state == ELDORIA_STATE_SPLASH) {
+        if (gAppGame.state == ELDORIA_STATE_SPLASH) {
             EnableCursor();
-            g.introTimer += dt;
-            DrawRaycastSplash(g.introTimer);
-            if (g.introTimer >= 10.2f || IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) || IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || TouchTapped()) g.state = ELDORIA_STATE_MENU;
-        } else if (g.state == ELDORIA_STATE_MENU) {
+            gAppGame.introTimer += dt;
+            DrawRaycastSplash(gAppGame.introTimer);
+            if (gAppGame.introTimer >= 10.2f || IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) || IsMouseButtonPressed(MOUSE_BUTTON_LEFT) || TouchTapped()) gAppGame.state = ELDORIA_STATE_MENU;
+        } else if (gAppGame.state == ELDORIA_STATE_MENU) {
             EnableCursor();
-            UpdateMainMenu(&g);
-            DrawMainMenu(&g);
-        } else if (g.state == ELDORIA_STATE_ENDING) {
+            UpdateMainMenu(&gAppGame);
+            DrawMainMenu(&gAppGame);
+        } else if (gAppGame.state == ELDORIA_STATE_ENDING) {
             EnableCursor();
-            UpdateEnding(&g, dt);
-            DrawEnding(&g);
-        } else if (g.state == ELDORIA_STATE_CREDITS) {
+            UpdateEnding(&gAppGame, dt);
+            DrawEnding(&gAppGame);
+        } else if (gAppGame.state == ELDORIA_STATE_CREDITS) {
             EnableCursor();
-            UpdateCredits(&g, dt);
-            DrawCredits(&g);
-        } else if (g.state == ELDORIA_STATE_OPTIONS) {
+            UpdateCredits(&gAppGame, dt);
+            DrawCredits(&gAppGame);
+        } else if (gAppGame.state == ELDORIA_STATE_OPTIONS) {
             EnableCursor();
-            UpdateOptions(&g);
-            DrawOptions(&g);
-        } else if (g.state == ELDORIA_STATE_MULTIPLAYER) {
+            UpdateOptions(&gAppGame);
+            DrawOptions(&gAppGame);
+        } else if (gAppGame.state == ELDORIA_STATE_MULTIPLAYER) {
             EnableCursor();
-            UpdateMultiplayer(&g);
-            DrawMultiplayer(&g);
-        } else if (g.state == ELDORIA_STATE_STORY) {
+            UpdateMultiplayer(&gAppGame);
+            DrawMultiplayer(&gAppGame);
+        } else if (gAppGame.state == ELDORIA_STATE_STORY) {
             EnableCursor();
-            UpdateStoryPage(&g);
+            UpdateStoryPage(&gAppGame);
             DrawStoryPage();
         } else {
-            UpdateCursorCapture(&g);
-            acc += dt;
-            g.input = ReadInput(g.cursorCaptured && !g.discardNextMouseDelta);
-            g.discardNextMouseDelta = false;
-            if (g.state == ELDORIA_STATE_PLAYING) UpdateFirstPersonLook(&g);
-            if (g.input.inventoryPressed) g.state = g.state == ELDORIA_STATE_INVENTORY ? ELDORIA_STATE_PLAYING : ELDORIA_STATE_INVENTORY;
-            if (g.input.craftingPressed) g.state = g.state == ELDORIA_STATE_CRAFTING ? ELDORIA_STATE_PLAYING : ELDORIA_STATE_CRAFTING;
-            if (g.input.petPressed && g.state == ELDORIA_STATE_PLAYING) CyclePet(&g);
-            if (g.input.savePressed) SetMessage(&g, SaveGame(&g) ? "Jogo salvo." : "Não foi possível salvar.");
-            if (g.state == ELDORIA_STATE_CRAFTING) {
-                if (g.input.craftOnePressed) TryCraft(&g, 1);
-                if (g.input.craftTwoPressed) TryCraft(&g, 2);
-                if (g.input.craftThreePressed) TryCraft(&g, 3);
-                if (g.input.craftFourPressed) TryCraft(&g, 4);
-                if (g.input.craftFivePressed) TryCraft(&g, 5);
-                if (g.input.craftSixPressed) TryCraft(&g, 6);
-                if (g.input.craftSevenPressed) TryCraft(&g, 7);
-                if (g.input.craftEightPressed) TryCraft(&g, 8);
+            UpdateCursorCapture(&gAppGame);
+            gFrameAccumulator += dt;
+            gAppGame.input = ReadInput(gAppGame.cursorCaptured && !gAppGame.discardNextMouseDelta);
+            gAppGame.discardNextMouseDelta = false;
+            if (gAppGame.state == ELDORIA_STATE_PLAYING) UpdateFirstPersonLook(&gAppGame);
+            if (gAppGame.input.inventoryPressed) gAppGame.state = gAppGame.state == ELDORIA_STATE_INVENTORY ? ELDORIA_STATE_PLAYING : ELDORIA_STATE_INVENTORY;
+            if (gAppGame.input.craftingPressed) gAppGame.state = gAppGame.state == ELDORIA_STATE_CRAFTING ? ELDORIA_STATE_PLAYING : ELDORIA_STATE_CRAFTING;
+            if (gAppGame.input.petPressed && gAppGame.state == ELDORIA_STATE_PLAYING) CyclePet(&gAppGame);
+            if (gAppGame.input.savePressed) SetMessage(&gAppGame, SaveGame(&gAppGame) ? "Jogo salvo." : "Não foi possível salvar.");
+            if (gAppGame.state == ELDORIA_STATE_CRAFTING) {
+                if (gAppGame.input.craftOnePressed) TryCraft(&gAppGame, 1);
+                if (gAppGame.input.craftTwoPressed) TryCraft(&gAppGame, 2);
+                if (gAppGame.input.craftThreePressed) TryCraft(&gAppGame, 3);
+                if (gAppGame.input.craftFourPressed) TryCraft(&gAppGame, 4);
+                if (gAppGame.input.craftFivePressed) TryCraft(&gAppGame, 5);
+                if (gAppGame.input.craftSixPressed) TryCraft(&gAppGame, 6);
+                if (gAppGame.input.craftSevenPressed) TryCraft(&gAppGame, 7);
+                if (gAppGame.input.craftEightPressed) TryCraft(&gAppGame, 8);
             }
-            if (g.input.buildPressed && g.state == ELDORIA_STATE_PLAYING) TryBuild(&g);
-            while (acc >= ELDORIA_FIXED_STEP) {
-                if (g.state == ELDORIA_STATE_PLAYING) {
-                    UpdatePlayer(&g, ELDORIA_FIXED_STEP); UpdateEnemies(&g, ELDORIA_FIXED_STEP); UpdateNPCs(&g, ELDORIA_FIXED_STEP); UpdatePet(&g, ELDORIA_FIXED_STEP);
-                    EldoriaNetUpdate(&gNetwork, ELDORIA_FIXED_STEP, g.player.position, g.player.yaw, g.player.health);
-                    if (g.input.interactPressed) TryInteract(&g);
-                    if (g.input.attackPressed) TryAttack(&g);
-                    g.world.timeOfDay = fmodf(g.world.timeOfDay + ELDORIA_FIXED_STEP*.002f, 1.0f);
-                    if (g.messageTimer > 0) g.messageTimer -= ELDORIA_FIXED_STEP;
-                    if (g.player.health <= 0) {
-                        EldoriaRealm fallenRealm = g.world.realm;
-                        g.player.health = g.player.maxHealth * 0.72f;
-                        g.player.stamina = g.player.maxStamina;
-                        EnterRealm(&g, ELDORIA_REALM_VALLEY);
-                        if (fallenRealm == ELDORIA_REALM_FURNACE) SetMessage(&g, "A Placa Rubra absorveu o último impacto. Você despertou no Vale das Lanternas.");
-                        else SetMessage(&g, "Maela o encontrou antes que a fenda o consumisse.");
+            if (gAppGame.input.buildPressed && gAppGame.state == ELDORIA_STATE_PLAYING) TryBuild(&gAppGame);
+            while (gFrameAccumulator >= ELDORIA_FIXED_STEP) {
+                if (gAppGame.state == ELDORIA_STATE_PLAYING) {
+                    EldoriaCombatUpdate(&gCombat, ELDORIA_FIXED_STEP);
+                    UpdatePlayer(&gAppGame, ELDORIA_FIXED_STEP); UpdateEnemies(&gAppGame, ELDORIA_FIXED_STEP); UpdateNPCs(&gAppGame, ELDORIA_FIXED_STEP); UpdatePet(&gAppGame, ELDORIA_FIXED_STEP);
+                    EldoriaNetUpdate(&gNetwork, ELDORIA_FIXED_STEP, gAppGame.player.position, gAppGame.player.yaw, gAppGame.player.health);
+                    if (gAppGame.input.interactPressed) TryInteract(&gAppGame);
+                    if (gAppGame.input.attackPressed) TryAttack(&gAppGame);
+                    gAppGame.world.timeOfDay = fmodf(gAppGame.world.timeOfDay + ELDORIA_FIXED_STEP*.002f, 1.0f);
+                    if (gAppGame.messageTimer > 0) gAppGame.messageTimer -= ELDORIA_FIXED_STEP;
+                    if (gAppGame.player.health <= 0) {
+                        EldoriaRealm fallenRealm = gAppGame.world.realm;
+                        gAppGame.player.health = gAppGame.player.maxHealth * 0.72f;
+                        gAppGame.player.stamina = gAppGame.player.maxStamina;
+                        EnterRealm(&gAppGame, ELDORIA_REALM_VALLEY);
+                        if (fallenRealm == ELDORIA_REALM_FURNACE) SetMessage(&gAppGame, "A Placa Rubra absorveu o último impacto. Você despertou no Vale das Lanternas.");
+                        else SetMessage(&gAppGame, "Maela o encontrou antes que a fenda o consumisse.");
                     }
                 }
-                acc -= ELDORIA_FIXED_STEP;
+                gFrameAccumulator -= ELDORIA_FIXED_STEP;
             }
-            UpdateGameCamera(&g);
-            Color skyA = g.world.realm == ELDORIA_REALM_FURNACE ? (Color){87,31,29,255} : (g.world.realm == ELDORIA_REALM_COBALT ? (Color){38,62,115,255} : (Color){116,169,175,255});
+            UpdateGameCamera(&gAppGame);
+            Color skyA = gAppGame.world.realm == ELDORIA_REALM_FURNACE ? (Color){87,31,29,255} : (gAppGame.world.realm == ELDORIA_REALM_COBALT ? (Color){38,62,115,255} : (Color){116,169,175,255});
             DrawRectangleGradientV(0, 0, GetScreenWidth(), GetScreenHeight(), skyA, (Color){15,28,35,255});
             if (gWorldShaderReady) {
                 gShaderTime += dt;
                 int viewLoc = GetShaderLocation(gWorldShader, "viewPos");
                 int timeLoc = GetShaderLocation(gWorldShader, "time");
-                float viewPos[3] = { g.camera.position.x, g.camera.position.y, g.camera.position.z };
+                float viewPos[3] = { gAppGame.camera.position.x, gAppGame.camera.position.y, gAppGame.camera.position.z };
                 SetShaderValue(gWorldShader, viewLoc, viewPos, SHADER_UNIFORM_VEC3);
                 SetShaderValue(gWorldShader, timeLoc, &gShaderTime, SHADER_UNIFORM_FLOAT);
                 BeginShaderMode(gWorldShader);
-                BeginMode3D(g.camera); DrawWorld(&g); EndMode3D();
+                BeginMode3D(gAppGame.camera); DrawWorld(&gAppGame); EndMode3D();
                 EndShaderMode();
             } else {
-                BeginMode3D(g.camera); DrawWorld(&g); EndMode3D();
+                BeginMode3D(gAppGame.camera); DrawWorld(&gAppGame); EndMode3D();
             }
-            DrawAtmosphere(&g); DrawHud(&g); DrawTouchControls();
+            DrawAtmosphere(&gAppGame); DrawHud(&gAppGame); DrawTouchControls();
 
-            if (g.state == ELDORIA_STATE_INVENTORY) { DrawRectangle(180,120,GetScreenWidth()-360,GetScreenHeight()-240,(Color){15,27,31,245}); DrawText("INVENTÁRIO",220,160,28,IVORY); DrawText(TextFormat("Madeira: %d\nPedra: %d\nCristal: %d\nFerro Vivo: %d\nCobalto Astral: %d\nNúcleo Rubro: %d\nPoções: %d",CountItem(&g.player,ELDORIA_RESOURCE_WOOD),CountItem(&g.player,ELDORIA_RESOURCE_STONE),CountItem(&g.player,ELDORIA_RESOURCE_CRYSTAL),CountItem(&g.player,ELDORIA_RESOURCE_IRON),CountItem(&g.player,ELDORIA_RESOURCE_COBALT),CountItem(&g.player,ELDORIA_RESOURCE_RUBYCORE),CountItem(&g.player,ELDORIA_RESOURCE_POTION)),220,214,18,IVORY); DrawText("TAB para retornar",220,GetScreenHeight()-180,14,AMBER); }
-            if (g.state == ELDORIA_STATE_CRAFTING) DrawCrafting(&g);
+            if (gAppGame.state == ELDORIA_STATE_INVENTORY) { DrawRectangle(180,120,GetScreenWidth()-360,GetScreenHeight()-240,(Color){15,27,31,245}); DrawText("INVENTÁRIO",220,160,28,IVORY); DrawText(TextFormat("Madeira: %d\nPedra: %d\nCristal: %d\nFerro Vivo: %d\nCobalto Astral: %d\nNúcleo Rubro: %d\nPoções: %d",CountItem(&gAppGame.player,ELDORIA_RESOURCE_WOOD),CountItem(&gAppGame.player,ELDORIA_RESOURCE_STONE),CountItem(&gAppGame.player,ELDORIA_RESOURCE_CRYSTAL),CountItem(&gAppGame.player,ELDORIA_RESOURCE_IRON),CountItem(&gAppGame.player,ELDORIA_RESOURCE_COBALT),CountItem(&gAppGame.player,ELDORIA_RESOURCE_RUBYCORE),CountItem(&gAppGame.player,ELDORIA_RESOURCE_POTION)),220,214,18,IVORY); DrawText("TAB para retornar",220,GetScreenHeight()-180,14,AMBER); }
+            if (gAppGame.state == ELDORIA_STATE_CRAFTING) DrawCrafting(&gAppGame);
         }
         EndDrawing();
-    }
+}
+
+static void EldoriaAppShutdown(void)
+{
+    if (!gAppInitialized) return;
     EnableCursor();
-    SaveGame(&g);
-    SaveSettings(&g.settings);
+    SaveGame(&gAppGame);
+    SaveSettings(&gAppGame.settings);
     EldoriaNetStop(&gNetwork);
     UnloadWorldShader();
     UnloadAudioAssets();
     UnloadVisualAssets();
     ne_shutdown(&gNextEngine);
+    gAppInitialized = false;
+}
+
+#if defined(PLATFORM_IOS)
+void ios_ready(void)
+{
+    if (!EldoriaAppInit()) TraceLog(LOG_ERROR, "ELDORIA: Falha ao inicializar no iOS.");
+}
+
+void ios_update(bool viewSizeChanged)
+{
+    (void)viewSizeChanged;
+    EldoriaAppUpdate();
+}
+
+void ios_destroy(void)
+{
+    EldoriaAppShutdown();
+}
+#else
+int main(void)
+{
+    if (!EldoriaAppInit()) return 1;
+    while (!WindowShouldClose() && !gAppGame.input.quitPressed) EldoriaAppUpdate();
+    EldoriaAppShutdown();
     return 0;
 }
+#endif
 
 #if defined(_WIN32)
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE previousInstance, LPSTR commandLine, int showCommand)
