@@ -116,6 +116,11 @@ def main() -> None:
         'INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;',
         'INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;\n\t\t\t\tINFOPLIST_KEY_CFBundleDisplayName = Eldoria;\n\t\t\t\tINFOPLIST_KEY_NSLocalNetworkUsageDescription = "Eldoria usa a rede local somente quando você escolhe hospedar ou entrar em uma partida multiplayer.";',
     )
+    macro_marker = "GCC_PREPROCESSOR_DEFINITIONS = (\n"
+    macro_count = text.count(macro_marker)
+    if macro_count == 0:
+        raise SystemExit("Não foi possível localizar as definições de pré-processador do Xcode")
+    text = text.replace(macro_marker, macro_marker + "\t\t\t\t\tELDORIA_IOS=1,\n")
     pbxproj.write_text(text)
     print(f"Projeto iOS preparado em {project_dir}")
 

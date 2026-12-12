@@ -135,14 +135,14 @@ jobs:
             -target raylib \
             -configuration Release \
             -sdk iphoneos \
-            -derivedDataPath "$RUNNER_TEMP/EldoriaDerivedData" \
+            SYMROOT="$RUNNER_TEMP/EldoriaProducts" OBJROOT="$RUNNER_TEMP/EldoriaObj" \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
             build
       - name: Package and validate unsigned IPA
         run: |
           set -euo pipefail
-          PRODUCTS="$RUNNER_TEMP/EldoriaDerivedData/Build/Products/Release-iphoneos"
+          PRODUCTS="$RUNNER_TEMP/EldoriaProducts/Release-iphoneos"
           APP="$(find "$PRODUCTS" -maxdepth 1 -type d -name '*.app' -print -quit)"
           test -n "$APP"
           EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")"

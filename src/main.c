@@ -14,7 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(PLATFORM_IOS)
+#if defined(ELDORIA_IOS)
 extern const char *GetIOSDocumentsPath(void);
 #endif
 #if defined(_WIN32)
@@ -452,7 +452,7 @@ static void DefaultSettings(EldoriaSettings *settings)
 
 static void MakeWritableFilePath(char *out, size_t capacity, const char *filename)
 {
-#if defined(PLATFORM_IOS)
+#if defined(ELDORIA_IOS)
     const char *documents = GetIOSDocumentsPath();
     if (documents != NULL && documents[0] != '\0') {
         snprintf(out, capacity, "%s/%s", documents, filename);
@@ -754,7 +754,7 @@ static bool TouchTapped(void) { return gTouch.nowAny && !gTouch.previousAny; }
 
 static void UpdateCursorCapture(EldoriaGame *game)
 {
-#if defined(PLATFORM_IOS)
+#if defined(ELDORIA_IOS)
     game->cursorCaptured = false;
     game->discardNextMouseDelta = false;
     return;
@@ -1316,7 +1316,7 @@ static void DrawWorld(const EldoriaGame *g)
 
 static void DrawTouchControls(void)
 {
-#if defined(PLATFORM_ANDROID) || defined(PLATFORM_IOS)
+#if defined(PLATFORM_ANDROID) || defined(ELDORIA_IOS)
     bool enabled = true;
 #else
     bool enabled = GetTouchPointCount() > 0;
@@ -1857,7 +1857,7 @@ static bool EldoriaAppInit(void)
     TraceLog(LOG_INFO, "ELDORIA: Iniciando main...");
     NeConfig engineConfig = ne_config_default(NE_QUALITY_COMPATIBLE,
         ELDORIA_DEFAULT_WIDTH, ELDORIA_DEFAULT_HEIGHT, ELDORIA_TITLE);
-#if defined(PLATFORM_IOS)
+#if defined(ELDORIA_IOS)
     engineConfig.windowWidth = 0;
     engineConfig.windowHeight = 0;
     engineConfig.allowResize = false;
@@ -2001,7 +2001,7 @@ static void EldoriaAppShutdown(void)
     gAppInitialized = false;
 }
 
-#if defined(PLATFORM_IOS)
+#if defined(ELDORIA_IOS)
 void ios_ready(void)
 {
     if (!EldoriaAppInit()) TraceLog(LOG_ERROR, "ELDORIA: Falha ao inicializar no iOS.");
