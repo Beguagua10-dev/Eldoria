@@ -15,8 +15,10 @@
 ## Builds e validação
 
 - Build Linux Release e testes locais do Next Engine e do combate: aprovados.
-- Android: workflow preparado para APK e AAB; execução remota ainda precisa confirmar os artefatos.
-- iOS: workflow prepara um IPA `arm64` sem assinatura. O SideStore deverá assiná-lo durante a instalação; a compatibilidade final será confirmada após a execução do GitHub Actions.
+- GitHub Actions run `49004385314`: Windows x86_64, macOS Intel, macOS Apple Silicon, Android e iOS concluídos com sucesso.
+- O APK, o AAB e os três pacotes desktop foram baixados. Os seis arquivos de build passaram na verificação de integridade ZIP.
+- O IPA contém `Payload/Eldoria.app`, bundle ID `com.raycastcorp.eldoria`, versão `0.2.3` e executável Mach-O `arm64`. Não contém diretório de assinatura nem perfil de provisionamento.
+- O IPA é unsigned e requer assinatura do SideStore durante a instalação. O app declara iOS 15.6 como versão mínima e aceita iPhone e iPad.
 
 ## Distribuição Android
 
