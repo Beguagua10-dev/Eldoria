@@ -120,7 +120,7 @@ def main() -> None:
     macro_count = text.count(macro_marker)
     if macro_count == 0:
         raise SystemExit("Não foi possível localizar as definições de pré-processador do Xcode")
-    text = text.replace(macro_marker, macro_marker + "\t\t\t\t\tELDORIA_IOS=1,\n")
+    text = text.replace(macro_marker, macro_marker + '\t\t\t\t\t"ELDORIA_IOS=1",\n')
     pbxproj.write_text(text)
     print(f"Projeto iOS preparado em {project_dir}")
 

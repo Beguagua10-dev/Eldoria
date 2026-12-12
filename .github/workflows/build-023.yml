@@ -128,6 +128,8 @@ jobs:
           git -C external/raylib-ios checkout --detach 0fa3228e90c7f2717b6ad7858b3438326d957059
       - name: Prepare Xcode project
         run: python3 scripts/prepare_ios_xcode.py --repo-root "$GITHUB_WORKSPACE" --raylib-root "$GITHUB_WORKSPACE/external/raylib-ios"
+      - name: Validate Xcode project syntax
+        run: plutil -lint external/raylib-ios/projects/Xcode26/raylib.xcodeproj/project.pbxproj
       - name: Build arm64 iPhone app without signing
         run: |
           xcodebuild \
