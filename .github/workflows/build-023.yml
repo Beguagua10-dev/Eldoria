@@ -149,7 +149,8 @@ jobs:
           test -n "$APP"
           EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Info.plist")"
           test -f "$APP/$EXECUTABLE"
-          lipo -verify_arch arm64 "$APP/$EXECUTABLE"
+          ARCHS="$(lipo -archs "$APP/$EXECUTABLE")"
+          case " $ARCHS " in *" arm64 "*) ;; *) echo "Esperava arm64; lipo retornou: $ARCHS"; exit 1 ;; esac
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP/Info.plist")" = "com.raycastcorp.eldoria"
           mkdir -p Payload
           ditto "$APP" Payload/Eldoria.app
