@@ -7,6 +7,7 @@
 #include "eldoria/combat.h"
 #include "eldoria/config.h"
 #include "eldoria/types.h"
+#include "eldoria/cutscene_dialogue.h"
 #include "eldoria/net.h"
 #include "next_engine/ne_core.h"
 #include <math.h>
@@ -63,7 +64,17 @@ typedef struct EldoriaAudio {
     Sound hurt;
     Sound victory;
     Sound endingVoice;
+    Sound openingScene;
+    Sound sceneVoice;
+    float openingSceneElapsed;
+    bool openingSceneActive;
+    bool openingScenePlayed;
     Music endingTheme;
+    Music explorationTheme;
+    Music basaltTheme;
+    Music cobaltTheme;
+    Music furnaceTheme;
+    int backgroundMusicMode;
 } EldoriaAudio;
 static EldoriaAudio gAudio = {0};
 
@@ -80,6 +91,14 @@ typedef struct EldoriaVisuals {
     Model modelAshBurrower;
     Model modelCobaltSentinel;
     Model modelRubyArchon;
+    Model modelPlayer;
+    ModelAnimation *animPlayer;
+    int animPlayerCount;
+    int playerIdleAnimation;
+    int playerWalkAnimation;
+    int playerRunAnimation;
+    int currentPlayerAnimation;
+    int lastPlayerFrame;
     ModelAnimation *animAshBurrower;
     int animAshBurrowerCount;
     ModelAnimation *animCobaltSentinel;
@@ -92,6 +111,7 @@ typedef struct EldoriaVisuals {
 } EldoriaVisuals;
 static EldoriaVisuals gVisuals = {0};
 static bool gVisualAssetsReady = false;
+static bool gThirdPersonView = false;
 static Shader gWorldShader = {0};
 static bool gWorldShaderReady = false;
 static float gShaderTime = 0.0f;
@@ -106,6 +126,19 @@ static int gNetworkField = 0;
 static bool gShaderPickerPending = false;
 static const char *gShaderPickerResult = "eldoria_imported_shader.fs";
 
+typedef struct EldoriaCutscene {
+    bool active;
+    bool opening;
+    int sceneId;
+    float elapsed;
+    float duration;
+    Vector3 focus;
+} EldoriaCutscene;
+static EldoriaCutscene gCutscene = {0};
+static bool gCutscenePlayed[20] = {0};
+static void StartCinematic(int sceneId, Vector3 focus);
+static void FinishCinematic(void);
+static float ClampFloat(float value, float minimum, float maximum);
 
 /* Eldoria mobile controls: touch regions stay separate from gameplay physics so desktop input remains unchanged. */
 typedef struct EldoriaTouchState {
@@ -283,6 +316,28 @@ static void LoadVisualAssets(void)
         TraceLog(LOG_WARNING, "ELDORIA: modelo do Vigia ausente; fallback geométrico ativo.");
     if (gVisuals.modelRubyArchon.meshCount == 0)
         TraceLog(LOG_WARNING, "ELDORIA: modelo do Arconte ausente; fallback geométrico ativo.");
+    const char *playerPath = "assets/models/eldoria_protagonist_animated.glb";
+    gVisuals.playerIdleAnimation = -1;
+    gVisuals.playerWalkAnimation = -1;
+    gVisuals.playerRunAnimation = -1;
+    gVisuals.currentPlayerAnimation = -1;
+    gVisuals.lastPlayerFrame = -1;
+#if defined(PLATFORM_ANDROID)
+    gVisuals.modelPlayer = LoadModel(playerPath);
+    gVisuals.animPlayer = LoadModelAnimations(playerPath, &gVisuals.animPlayerCount);
+#else
+    if (FileExists(playerPath)) {
+        gVisuals.modelPlayer = LoadModel(playerPath);
+        gVisuals.animPlayer = LoadModelAnimations(playerPath, &gVisuals.animPlayerCount);
+    }
+#endif
+    for (int i = 0; i < gVisuals.animPlayerCount; ++i) {
+        if (strcmp(gVisuals.animPlayer[i].name, "idle") == 0) gVisuals.playerIdleAnimation = i;
+        else if (strcmp(gVisuals.animPlayer[i].name, "walk") == 0) gVisuals.playerWalkAnimation = i;
+        else if (strcmp(gVisuals.animPlayer[i].name, "run") == 0) gVisuals.playerRunAnimation = i;
+    }
+    if (gVisuals.modelPlayer.meshCount == 0 || gVisuals.animPlayerCount == 0)
+        TraceLog(LOG_WARNING, "ELDORIA: modelo animado do protagonista indisponível; fallback visual ativo.");
     gVisualAssetsReady = gVisuals.modelBeveledCube.meshCount > 0 &&
         gVisuals.modelBeveledCube.materialCount > 0 &&
         gVisuals.modelBeveledCube.materials != NULL &&
@@ -329,6 +384,9 @@ static void UnloadVisualAssets(void)
     if (gVisuals.modelAshBurrower.meshCount > 0) UnloadModel(gVisuals.modelAshBurrower);
     if (gVisuals.modelCobaltSentinel.meshCount > 0) UnloadModel(gVisuals.modelCobaltSentinel);
     if (gVisuals.modelRubyArchon.meshCount > 0) UnloadModel(gVisuals.modelRubyArchon);
+    if (gVisuals.modelPlayer.meshCount > 0) UnloadModel(gVisuals.modelPlayer);
+    if (gVisuals.animPlayer != NULL && gVisuals.animPlayerCount > 0)
+        UnloadModelAnimations(gVisuals.animPlayer, gVisuals.animPlayerCount);
     if (gVisuals.animAshBurrower != NULL && gVisuals.animAshBurrowerCount > 0)
         UnloadModelAnimations(gVisuals.animAshBurrower, gVisuals.animAshBurrowerCount);
     if (gVisuals.animCobaltSentinel != NULL && gVisuals.animCobaltSentinelCount > 0)
@@ -360,10 +418,17 @@ static void LoadAudioAssets(void)
     gAudio.hurt = LoadSoundOptional("assets/audio/sfx_hurt.wav");
     gAudio.victory = LoadSoundOptional("assets/audio/sfx_victory.wav");
     gAudio.endingVoice = LoadSoundOptional("assets/audio/eldoria_ending_voice.wav");
-    if (FileExists("assets/audio/eldoria_ending_theme.wav")) {
-        gAudio.endingTheme = LoadMusicStream("assets/audio/eldoria_ending_theme.wav");
-        SetMusicVolume(gAudio.endingTheme, 0.52f);
-    }
+    gAudio.openingScene = LoadSoundOptional("assets/audio/eldoria_opening_scene.wav");
+    gAudio.endingTheme = LoadMusicStream("assets/audio/eldoria_ending_theme.mp3");
+    gAudio.explorationTheme = LoadMusicStream("assets/audio/eldoria_exploration_theme.mp3");
+    gAudio.basaltTheme = LoadMusicStream("assets/audio/eldoria_basalt_theme.mp3");
+    gAudio.cobaltTheme = LoadMusicStream("assets/audio/eldoria_cobalt_theme.mp3");
+    gAudio.furnaceTheme = LoadMusicStream("assets/audio/eldoria_furnace_theme.mp3");
+    if (IsMusicValid(gAudio.endingTheme)) SetMusicVolume(gAudio.endingTheme, 0.40f);
+    if (IsMusicValid(gAudio.explorationTheme)) SetMusicVolume(gAudio.explorationTheme, 0.31f);
+    if (IsMusicValid(gAudio.basaltTheme)) SetMusicVolume(gAudio.basaltTheme, 0.31f);
+    if (IsMusicValid(gAudio.cobaltTheme)) SetMusicVolume(gAudio.cobaltTheme, 0.31f);
+    if (IsMusicValid(gAudio.furnaceTheme)) SetMusicVolume(gAudio.furnaceTheme, 0.31f);
 }
 
 static void PlaySfx(Sound sound)
@@ -371,13 +436,230 @@ static void PlaySfx(Sound sound)
     if (gAudio.ready && IsSoundValid(sound)) PlaySound(sound);
 }
 
+enum { MUSIC_NONE = 0, MUSIC_MENU, MUSIC_VALLEY, MUSIC_BASALT, MUSIC_COBALT, MUSIC_FURNACE };
+
+static Music MusicForMode(int mode)
+{
+    switch (mode) {
+        case MUSIC_MENU: return gAudio.endingTheme;
+        case MUSIC_VALLEY: return gAudio.explorationTheme;
+        case MUSIC_BASALT: return gAudio.basaltTheme;
+        case MUSIC_COBALT: return gAudio.cobaltTheme;
+        case MUSIC_FURNACE: return gAudio.furnaceTheme;
+        default: return (Music){0};
+    }
+}
+
+static void UpdateBackgroundMusic(const EldoriaGame *game, float dt)
+{
+    if (!gAudio.ready) return;
+    if (game->state == ELDORIA_STATE_ENDING || game->state == ELDORIA_STATE_CREDITS) {
+        if (gAudio.backgroundMusicMode != MUSIC_NONE && gAudio.backgroundMusicMode != MUSIC_MENU) {
+            Music current = MusicForMode(gAudio.backgroundMusicMode);
+            if (IsMusicValid(current)) StopMusicStream(current);
+        }
+        gAudio.backgroundMusicMode = MUSIC_NONE;
+        return;
+    }
+
+    int desired = MUSIC_NONE;
+    if (game->state == ELDORIA_STATE_MENU || game->state == ELDORIA_STATE_STORY ||
+        game->state == ELDORIA_STATE_OPTIONS || game->state == ELDORIA_STATE_MULTIPLAYER) {
+        desired = MUSIC_MENU;
+    } else if (game->state == ELDORIA_STATE_PLAYING || game->state == ELDORIA_STATE_INVENTORY ||
+               game->state == ELDORIA_STATE_CRAFTING) {
+        if (game->world.realm == ELDORIA_REALM_CAVES) desired = MUSIC_BASALT;
+        else if (game->world.realm == ELDORIA_REALM_COBALT) desired = MUSIC_COBALT;
+        else if (game->world.realm == ELDORIA_REALM_FURNACE) desired = MUSIC_FURNACE;
+        else desired = MUSIC_VALLEY;
+    }
+
+    if (desired != gAudio.backgroundMusicMode) {
+        Music previous = MusicForMode(gAudio.backgroundMusicMode);
+        if (IsMusicValid(previous)) StopMusicStream(previous);
+        gAudio.backgroundMusicMode = desired;
+        Music next = MusicForMode(desired);
+        if (IsMusicValid(next)) PlayMusicStream(next);
+    }
+    if (desired != MUSIC_NONE) {
+        Music current = MusicForMode(desired);
+        if (!IsMusicValid(current)) return;
+        if (!IsMusicStreamPlaying(current)) PlayMusicStream(current);
+        UpdateMusicStream(current);
+    }
+    (void)dt;
+}
+
+static void StartOpeningScene(void)
+{
+    if (gAudio.openingScenePlayed) return;
+    gAudio.openingScenePlayed = true;
+    if (!gAudio.ready || !IsSoundValid(gAudio.openingScene)) return;
+    gAudio.openingSceneElapsed = 0.0f;
+    gAudio.openingSceneActive = true;
+    gCutscene = (EldoriaCutscene){ true, true, 1, 0.0f, 32.62f, {0.0f, 2.0f, 7.0f} };
+    PlaySound(gAudio.openingScene);
+}
+
+static void UpdateOpeningScene(float dt)
+{
+    if (!gAudio.openingSceneActive) return;
+    if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_ESCAPE)) {
+        if (IsSoundValid(gAudio.openingScene)) StopSound(gAudio.openingScene);
+        gAudio.openingSceneActive = false;
+        FinishCinematic();
+        return;
+    }
+    gAudio.openingSceneElapsed += dt;
+    if (!IsSoundPlaying(gAudio.openingScene)) {
+        gAudio.openingSceneActive = false;
+        if (gCutscene.opening) FinishCinematic();
+    }
+}
+
+static void FinishCinematic(void)
+{
+    if (gAudio.ready && IsSoundValid(gAudio.sceneVoice)) {
+        StopSound(gAudio.sceneVoice);
+        UnloadSound(gAudio.sceneVoice);
+    }
+    gAudio.sceneVoice = (Sound){0};
+    gCutscene.active = false;
+    gCutscene.opening = false;
+}
+
+static void StartCinematic(int sceneId, Vector3 focus)
+{
+    if (sceneId < 1 || sceneId > 19 || gCutscene.active || gCutscenePlayed[sceneId]) return;
+    gCutscenePlayed[sceneId] = true;
+    gCutscene = (EldoriaCutscene){ true, false, sceneId, 0.0f,
+        gEldoriaSceneDurations[sceneId], focus };
+    if (gAudio.ready) {
+        char path[160];
+        snprintf(path, sizeof(path), "assets/audio/voice_scenes/%s", gEldoriaSceneFiles[sceneId]);
+        gAudio.sceneVoice = LoadSoundOptional(path);
+        if (IsSoundValid(gAudio.sceneVoice)) PlaySound(gAudio.sceneVoice);
+    }
+}
+
+static void UpdateCinematic(float dt)
+{
+    if (!gCutscene.active || gCutscene.opening) return;
+    gCutscene.elapsed += dt;
+    if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) || IsKeyPressed(KEY_ESCAPE) ||
+        gCutscene.elapsed >= gCutscene.duration ||
+        (gAudio.ready && IsSoundValid(gAudio.sceneVoice) && !IsSoundPlaying(gAudio.sceneVoice))) {
+        FinishCinematic();
+    }
+}
+
+static void UpdateCinematicCamera(EldoriaGame *game)
+{
+    if (!gCutscene.active) return;
+    float duration = fmaxf(gCutscene.duration, 1.0f);
+    float progress = ClampFloat(gCutscene.elapsed / duration, 0.0f, 1.0f);
+    float angle = -0.78f + progress * 1.25f;
+    float radius = 5.8f - 1.2f * sinf(progress * PI);
+    game->camera.position = Vector3Add(gCutscene.focus,
+        (Vector3){cosf(angle) * radius, 2.2f + 0.3f * sinf(progress * PI), sinf(angle) * radius});
+    game->camera.target = Vector3Add(gCutscene.focus, (Vector3){0.0f, 0.6f, 0.0f});
+    game->camera.up = (Vector3){0, 1, 0};
+    game->camera.fovy = 48.0f;
+    game->camera.projection = CAMERA_PERSPECTIVE;
+}
+
+static void DrawOpeningWrappedText(const char *text, int x, int y, int maxWidth, int fontSize, Color color)
+{
+    char wrapped[512] = {0};
+    char current[256] = {0};
+    const char *cursor = text;
+    while (*cursor != '\0') {
+        while (*cursor == ' ') cursor++;
+        if (*cursor == '\0') break;
+        char word[128] = {0};
+        size_t wordLen = 0;
+        while (cursor[wordLen] != '\0' && cursor[wordLen] != ' ' && wordLen < sizeof(word) - 1) wordLen++;
+        memcpy(word, cursor, wordLen);
+        cursor += wordLen;
+        char candidate[384] = {0};
+        if (current[0] != '\0') snprintf(candidate, sizeof(candidate), "%s %s", current, word);
+        else snprintf(candidate, sizeof(candidate), "%s", word);
+        if (current[0] != '\0' && MeasureText(candidate, fontSize) > maxWidth) {
+            size_t used = strlen(wrapped);
+            snprintf(wrapped + used, sizeof(wrapped) - used, "%s\n", current);
+            snprintf(current, sizeof(current), "%s", word);
+        } else {
+            snprintf(current, sizeof(current), "%s", candidate);
+        }
+    }
+    size_t used = strlen(wrapped);
+    snprintf(wrapped + used, sizeof(wrapped) - used, "%s", current);
+    DrawText(wrapped, x, y, fontSize, color);
+}
+
+static void DrawOpeningSubtitles(void)
+{
+    if (!gAudio.openingSceneActive) return;
+    float t = gAudio.openingSceneElapsed;
+    const char *speaker = "";
+    const char *line = "";
+    if (t < 4.12f) { speaker = "MAELA"; line = "A lanterna apagou, mas o Canto ainda pulsa. Está ouvindo?"; }
+    else if (t < 11.12f) { speaker = "BRUMA"; line = "Três pulsos. Grutas de Basalto, Fenda de Cobalto e Fornalha Rubra."; }
+    else if (t < 17.22f) { speaker = "MAELA"; line = "Então vamos seguir o rastro. Se o Canto voltar a circular, as trevas não terão por onde entrar."; }
+    else if (t < 19.92f) { speaker = "BRUMA"; line = "E se alguém estiver drenando de propósito?"; }
+    else if (t < 25.22f) { speaker = "MAELA"; line = "A gente vai ouvir antes de julgar. Depois, vai impedir que continue."; }
+    else { speaker = "PROTAGONISTA"; line = "Quem sou eu... e por que esse fragmento responde quando eu canto? Não vou deixar a luz se apagar."; }
+    int w = GetScreenWidth(), h = GetScreenHeight();
+    int boxW = w > 760 ? 700 : w - 32;
+    int x = (w - boxW) / 2, y = h - 204;
+    DrawRectangleRounded((Rectangle){(float)x, (float)y, (float)boxW, 76.0f}, 0.12f, 8, ColorAlpha((Color){8, 16, 22, 255}, 0.88f));
+    DrawText(speaker, x + 18, y + 10, 12, AMBER);
+    DrawOpeningWrappedText(line, x + 18, y + 31, boxW - 36, 16, IVORY);
+}
+
+static void DrawCinematicOverlay(void)
+{
+    if (!gCutscene.active) return;
+    int w = GetScreenWidth(), h = GetScreenHeight();
+    DrawRectangle(0, 0, w, 34, ColorAlpha(BLACK, 0.78f));
+    DrawRectangle(0, h - 34, w, 34, ColorAlpha(BLACK, 0.78f));
+    const char *title = gEldoriaSceneTitles[gCutscene.sceneId];
+    DrawText(title, 22, 10, 14, AMBER);
+    if (gCutscene.opening) return; /* O prólogo já tem seis legendas sincronizadas próprias. */
+
+    const EldoriaSubtitleCue *cue = NULL;
+    for (int i = 0; i < gEldoriaSubtitleCueCount; ++i) {
+        const EldoriaSubtitleCue *candidate = &gEldoriaSubtitleCues[i];
+        if (candidate->sceneId == gCutscene.sceneId &&
+            gCutscene.elapsed >= candidate->start && gCutscene.elapsed < candidate->end) {
+            cue = candidate;
+            break;
+        }
+    }
+    if (cue != NULL) {
+        int boxW = w > 760 ? 700 : w - 32;
+        int x = (w - boxW) / 2, y = h - 146;
+        DrawRectangleRounded((Rectangle){(float)x, (float)y, (float)boxW, 88.0f}, 0.12f, 8,
+            ColorAlpha((Color){8, 16, 22, 255}, 0.92f));
+        DrawText(cue->speaker, x + 18, y + 10, 12, AMBER);
+        DrawOpeningWrappedText(cue->text, x + 18, y + 31, boxW - 36, 16, IVORY);
+    }
+    const char *skip = "ENTER / ESPAÇO para pular";
+    DrawText(skip, w - MeasureText(skip, 12) - 22, 11, 12, ColorAlpha(IVORY, 0.72f));
+}
+
 static void UnloadAudioAssets(void)
 {
     if (!gAudio.ready) return;
     UnloadSound(gAudio.attack); UnloadSound(gAudio.hit); UnloadSound(gAudio.pickup);
     UnloadSound(gAudio.craft); UnloadSound(gAudio.portal); UnloadSound(gAudio.hurt);
-    UnloadSound(gAudio.victory); UnloadSound(gAudio.endingVoice);
-    UnloadMusicStream(gAudio.endingTheme);
+    UnloadSound(gAudio.victory); UnloadSound(gAudio.endingVoice); UnloadSound(gAudio.openingScene);
+    if (IsSoundValid(gAudio.sceneVoice)) UnloadSound(gAudio.sceneVoice);
+    if (IsMusicValid(gAudio.endingTheme)) UnloadMusicStream(gAudio.endingTheme);
+    if (IsMusicValid(gAudio.explorationTheme)) UnloadMusicStream(gAudio.explorationTheme);
+    if (IsMusicValid(gAudio.basaltTheme)) UnloadMusicStream(gAudio.basaltTheme);
+    if (IsMusicValid(gAudio.cobaltTheme)) UnloadMusicStream(gAudio.cobaltTheme);
+    if (IsMusicValid(gAudio.furnaceTheme)) UnloadMusicStream(gAudio.furnaceTheme);
     CloseAudioDevice();
     gAudio = (EldoriaAudio){0};
 }
@@ -642,6 +924,10 @@ static void InitGame(EldoriaGame *game)
 {
     memset(&gCombat, 0, sizeof(gCombat));
     gDodgeRequested = false;
+    memset(gCutscenePlayed, 0, sizeof(gCutscenePlayed));
+    gCutscene = (EldoriaCutscene){0};
+    gAudio.openingScenePlayed = false;
+    gAudio.openingSceneActive = false;
     memset(game, 0, sizeof(*game)); game->world.seed = ELDORIA_WORLD_SEED; game->world.timeOfDay = .32f;
     game->player.position = (Vector3){0, TerrainHeight(0,0)+1, 0}; game->player.health = game->player.maxHealth = 100; game->player.stamina = game->player.maxStamina = 100; game->player.level = 1; game->player.armorTier = 0;
     AddItem(&game->player, ELDORIA_RESOURCE_WOOD, 6); AddItem(&game->player, ELDORIA_RESOURCE_STONE, 4); AddItem(&game->player, ELDORIA_RESOURCE_BERRY, 2);
@@ -775,6 +1061,10 @@ static void UpdateCursorCapture(EldoriaGame *game)
 static void UpdateFirstPersonLook(EldoriaGame *game)
 {
     EldoriaPlayer *p = &game->player;
+    if (IsKeyPressed(KEY_V)) {
+        gThirdPersonView = !gThirdPersonView;
+        SetMessage(game, gThirdPersonView ? "Câmera em terceira pessoa." : "Câmera em primeira pessoa.");
+    }
     Vector2 mouse = game->input.look;
     const float sensitivity = 0.00215f;
 
@@ -865,15 +1155,71 @@ static void EnterRealm(EldoriaGame *game, EldoriaRealm realm)
     if (realm == ELDORIA_REALM_COBALT && !game->world.bossDefeated[ELDORIA_REALM_CAVES]) { SetMessage(game, "A Fenda de Cobalto permanece selada pelo Escavador."); return; }
     if (realm == ELDORIA_REALM_FURNACE && !game->world.bossDefeated[ELDORIA_REALM_COBALT]) { SetMessage(game, "A Fornalha exige o eco do Vigia de Cobalto."); return; }
     if (realm != ELDORIA_REALM_VALLEY && CountItem(&game->player, ELDORIA_RESOURCE_PORTAL_KEY) < 1 && realm != ELDORIA_REALM_CAVES) { SetMessage(game, "Forje uma Chave de Portal na bancada primeiro."); return; }
-    PopulateRealm(game, realm); game->player.position = (Vector3){0, RealmGround(realm,0,-16)+1,-16}; SetMessage(game, TextFormat("Você atravessou para %s.", RealmName(realm)));
+    PopulateRealm(game, realm);
+    game->player.position = (Vector3){0, RealmGround(realm,0,-16)+1,-16};
+    SetMessage(game, TextFormat("Você atravessou para %s.", RealmName(realm)));
+    if (realm == ELDORIA_REALM_CAVES) {
+        if (game->world.bossDefeated[ELDORIA_REALM_CAVES] && gCutscenePlayed[5])
+            StartCinematic(16, (Vector3){0, RealmGround(realm,0,17)+1.5f, 17});
+        else StartCinematic(4, (Vector3){0, RealmGround(realm,0,-10)+1.5f, -10});
+    }
+    else if (realm == ELDORIA_REALM_COBALT) StartCinematic(6, (Vector3){0, RealmGround(realm,0,-10)+1.5f, -10});
+    else if (realm == ELDORIA_REALM_FURNACE) StartCinematic(9, (Vector3){0, RealmGround(realm,0,-10)+1.5f, -10});
 }
 
 static void TryInteract(EldoriaGame *game)
 {
-    EldoriaWorld *w=&game->world; EldoriaPlayer *p=&game->player;
-    for(int i=0;i<w->resourceCount;i++) { EldoriaResourceNode *n=&w->resources[i]; if(n->active&&Vector3Distance(p->position,n->position)<ELDORIA_INTERACT_RANGE) { AddItem(p,n->kind,n->amount); n->active=false; PlaySfx(gAudio.pickup); if(n->kind==ELDORIA_RESOURCE_CRYSTAL&&game->quest.stage==ELDORIA_QUEST_LANTERNS&&!game->quest.complete) { game->quest.progress += n->amount; if(game->quest.progress>=game->quest.target){game->quest.complete=true;SetMessage(game,"A Aurora respondeu. Volte à lanterna antiga.");} else SetMessage(game,"Cristal de Aurora coletado."); } else SetMessage(game,"Recurso coletado."); return; } }
-    for(int i=0;i<w->buildingCount;i++) { EldoriaBuilding *b=&w->buildings[i]; if(b->active&&Vector3Distance(p->position,b->position)<ELDORIA_INTERACT_RANGE) { if(b->kind==ELDORIA_BUILDING_PORTAL){PlaySfx(gAudio.portal);EnterRealm(game,b->targetRealm);return;} if(b->kind==ELDORIA_BUILDING_WORKBENCH){game->state=ELDORIA_STATE_CRAFTING;SetMessage(game,"Bancada aberta. Escolha uma receita.");return;} if(b->kind==ELDORIA_BUILDING_LANTERN){ if(game->quest.stage==ELDORIA_QUEST_LANTERNS&&game->quest.complete&&!w->restoredLanterns){w->restoredLanterns=1;p->lanternsRestored=1;SetQuest(game,ELDORIA_QUEST_CAVES);SetMessage(game,"Lanterna restaurada. A passagem das Grutas foi revelada.");} else SetMessage(game,"A lanterna reflete as jornadas concluídas.");return;} } }
-    for(int i=0;i<w->npcCount;i++) if(w->npcs[i].active&&Vector3Distance(p->position,w->npcs[i].position)<ELDORIA_INTERACT_RANGE){ if(game->quest.stage==ELDORIA_QUEST_CAVES)SetMessage(game,"Maela: O basalto guarda um coração que não dorme."); else if(game->quest.stage==ELDORIA_QUEST_COBALT)SetMessage(game,"Maela: A chave abre a fenda, mas não apaga o medo."); else SetMessage(game,"Maela: Eldoria cresce onde alguém escolhe permanecer."); return; }
+    EldoriaWorld *w = &game->world;
+    EldoriaPlayer *p = &game->player;
+    for (int i = 0; i < w->resourceCount; ++i) {
+        EldoriaResourceNode *n = &w->resources[i];
+        if (!n->active || Vector3Distance(p->position, n->position) >= ELDORIA_INTERACT_RANGE) continue;
+        AddItem(p, n->kind, n->amount); n->active = false; PlaySfx(gAudio.pickup);
+        if (n->kind == ELDORIA_RESOURCE_CRYSTAL && game->quest.stage == ELDORIA_QUEST_LANTERNS && !game->quest.complete) {
+            game->quest.progress += n->amount;
+            if (game->quest.progress >= game->quest.target) { game->quest.complete = true; SetMessage(game, "A Aurora respondeu. Volte à lanterna antiga."); }
+            else SetMessage(game, "Cristal de Aurora coletado.");
+        } else SetMessage(game, "Recurso coletado.");
+        return;
+    }
+    for (int i = 0; i < w->buildingCount; ++i) {
+        EldoriaBuilding *b = &w->buildings[i];
+        if (!b->active || Vector3Distance(p->position, b->position) >= ELDORIA_INTERACT_RANGE) continue;
+        if (b->kind == ELDORIA_BUILDING_PORTAL) { PlaySfx(gAudio.portal); EnterRealm(game, b->targetRealm); return; }
+        if (b->kind == ELDORIA_BUILDING_WORKBENCH) { game->state = ELDORIA_STATE_CRAFTING; SetMessage(game, "Bancada aberta. Escolha uma receita."); return; }
+        if (b->kind == ELDORIA_BUILDING_LANTERN) {
+            if (game->quest.stage == ELDORIA_QUEST_LANTERNS && game->quest.complete && !w->restoredLanterns) {
+                w->restoredLanterns = 1; p->lanternsRestored = 1; SetQuest(game, ELDORIA_QUEST_CAVES);
+                SetMessage(game, "Lanterna restaurada. A passagem das Grutas foi revelada.");
+            } else SetMessage(game, "A lanterna reflete as jornadas concluídas.");
+            return;
+        }
+    }
+    for (int i = 0; i < w->npcCount; ++i) {
+        EldoriaNPC *npc = &w->npcs[i];
+        if (!npc->active || Vector3Distance(p->position, npc->position) >= ELDORIA_INTERACT_RANGE) continue;
+        int sceneId = 0;
+        if (strcmp(npc->name, "Maela") == 0) {
+            sceneId = game->quest.stage >= ELDORIA_QUEST_COBALT ? 17 :
+                (game->quest.stage == ELDORIA_QUEST_CAVES ? 7 : 2);
+        } else if (strcmp(npc->name, "Tessa") == 0) sceneId = 13;
+        else if (strcmp(npc->name, "Orin") == 0) {
+            sceneId = game->quest.stage >= ELDORIA_QUEST_FURNACE ? 18 :
+                (game->quest.stage >= ELDORIA_QUEST_CAVES ? 14 : 3);
+        } else if (strcmp(npc->name, "Bruma") == 0) {
+            sceneId = game->quest.stage >= ELDORIA_QUEST_COBALT ? 19 : 15;
+        }
+        ++npc->dialogueStage;
+        if (sceneId > 0 && !gCutscenePlayed[sceneId]) {
+            StartCinematic(sceneId, npc->position);
+            SetMessage(game, TextFormat("%s — %s", npc->name, npc->role));
+        } else if (strcmp(npc->name, "Maela") == 0) {
+            if (game->quest.stage == ELDORIA_QUEST_CAVES) SetMessage(game, "Maela: O basalto guarda um coração que não dorme.");
+            else if (game->quest.stage == ELDORIA_QUEST_COBALT) SetMessage(game, "Maela: A chave abre a fenda, mas não apaga o medo.");
+            else SetMessage(game, "Maela: Eldoria cresce onde alguém escolhe permanecer.");
+        } else SetMessage(game, TextFormat("%s: Ainda há histórias para ouvir.", npc->name));
+        return;
+    }
 }
 
 static void TryBuild(EldoriaGame *game)
@@ -917,7 +1263,7 @@ static int GrantExperience(EldoriaGame *game, int amount)
 static void RewardBoss(EldoriaGame *game, EldoriaEntityKind kind)
 {
     EldoriaPlayer *p=&game->player; game->world.bossDefeated[game->world.realm]=true; int levelsGained=GrantExperience(game,220);
-    if(kind==ELDORIA_ENTITY_BOSS_ESCAVADOR){AddItem(p,ELDORIA_RESOURCE_IRON,8);SetQuest(game,ELDORIA_QUEST_COBALT);SetMessage(game,"Escavador vencido. A Fenda de Cobalto despertou.");}
+    if(kind==ELDORIA_ENTITY_BOSS_ESCAVADOR){AddItem(p,ELDORIA_RESOURCE_IRON,8);SetQuest(game,ELDORIA_QUEST_COBALT);SetMessage(game,"Escavador vencido. A Fenda de Cobalto despertou.");StartCinematic(5,(Vector3){0,RealmGround(game->world.realm,0,17)+1.5f,17});}
     else if(kind==ELDORIA_ENTITY_BOSS_COBALTO){AddItem(p,ELDORIA_RESOURCE_COBALT,8);SetQuest(game,ELDORIA_QUEST_FURNACE);SetMessage(game,"Vigia vencido. A Fornalha Rubra foi liberada.");}
     else {AddItem(p,ELDORIA_RESOURCE_RUBYCORE,3);SetQuest(game,ELDORIA_QUEST_COMPLETE);BeginEnding(game);}
     if (levelsGained > 0 && game->state != ELDORIA_STATE_ENDING) SetMessage(game, TextFormat("Chefe derrotado! Nível %d: vida e fôlego ampliados.", p->level));
@@ -925,6 +1271,17 @@ static void RewardBoss(EldoriaGame *game, EldoriaEntityKind kind)
 
 static void TryAttack(EldoriaGame *game)
 {
+    if (game->world.realm == ELDORIA_REALM_COBALT && !gCutscenePlayed[8]) {
+        for (int i = 0; i < game->world.enemyCount; ++i) {
+            EldoriaEnemy *boss = &game->world.enemies[i];
+            if (boss->active && boss->kind == ELDORIA_ENTITY_BOSS_COBALTO &&
+                Vector3Distance(game->player.position, boss->position) < 5.0f) {
+                StartCinematic(8, boss->position);
+                SetMessage(game, "A estação de Cobalto desperta diante de você.");
+                return;
+            }
+        }
+    }
     PlaySfx(gAudio.attack);
     Vector3 facing={sinf(game->player.yaw),0,cosf(game->player.yaw)};
     float comboMultiplier = EldoriaCombatNextCombo(&gCombat);
@@ -1023,8 +1380,13 @@ static void UpdateGameCamera(EldoriaGame *g)
     float cosPitch = cosf(p->pitch);
     Vector3 look = { sinf(p->yaw) * cosPitch, sinf(p->pitch), cosf(p->yaw) * cosPitch };
     Vector3 eye = Vector3Add(p->position, (Vector3){0, 0.82f, 0});
-    g->camera.position = eye;
-    g->camera.target = Vector3Add(eye, Vector3Scale(look, 8.0f));
+    if (gThirdPersonView) {
+        g->camera.position = Vector3Add(eye, (Vector3){-sinf(p->yaw) * 4.3f, 1.35f, -cosf(p->yaw) * 4.3f});
+        g->camera.target = Vector3Add(eye, Vector3Scale(look, 1.6f));
+    } else {
+        g->camera.position = eye;
+        g->camera.target = Vector3Add(eye, Vector3Scale(look, 8.0f));
+    }
     g->camera.up = (Vector3){0,1,0};
     g->camera.fovy = 68.0f;
     g->camera.projection = CAMERA_PERSPECTIVE;
@@ -1146,6 +1508,29 @@ static void UpdateBossAnimation(Model model, ModelAnimation *animations, int ani
     if (frame != *lastFrame) {
         UpdateModelAnimation(model, animation, frame);
         *lastFrame = frame;
+    }
+}
+
+static void UpdatePlayerModelAnimation(const EldoriaGame *game)
+{
+    if (gVisuals.modelPlayer.meshCount == 0 || gVisuals.animPlayer == NULL || gVisuals.animPlayerCount <= 0) return;
+    float speed = Vector3Length((Vector3){game->player.velocity.x, 0.0f, game->player.velocity.z});
+    int animationIndex = gVisuals.playerIdleAnimation;
+    if (speed > 0.25f) {
+        if (speed > 4.4f && gVisuals.playerRunAnimation >= 0) animationIndex = gVisuals.playerRunAnimation;
+        else if (gVisuals.playerWalkAnimation >= 0) animationIndex = gVisuals.playerWalkAnimation;
+    }
+    if (animationIndex < 0 || animationIndex >= gVisuals.animPlayerCount) animationIndex = 0;
+    if (animationIndex != gVisuals.currentPlayerAnimation) {
+        gVisuals.currentPlayerAnimation = animationIndex;
+        gVisuals.lastPlayerFrame = -1;
+    }
+    ModelAnimation animation = gVisuals.animPlayer[animationIndex];
+    if (animation.frameCount <= 0 || !IsModelAnimationValid(gVisuals.modelPlayer, animation)) return;
+    int playerFrame = (int)(GetTime() * 24.0f) % animation.frameCount;
+    if (playerFrame != gVisuals.lastPlayerFrame) {
+        UpdateModelAnimation(gVisuals.modelPlayer, animation, playerFrame);
+        gVisuals.lastPlayerFrame = playerFrame;
     }
 }
 
@@ -1307,6 +1692,16 @@ static void DrawWorld(const EldoriaGame *g)
         DrawCharacter(n->position, 0.0f, npcColor, i % 4, 1.0f);
         Vector2 l=GetWorldToScreen(Vector3Add(n->position,(Vector3){0,1.35f,0}),g->camera);
         DrawText(n->name,(int)l.x-MeasureText(n->name,12)/2,(int)l.y,12,IVORY);
+    }
+    if (gThirdPersonView) {
+        Vector3 feet = Vector3Subtract(g->player.position, (Vector3){0, 1.0f, 0});
+        if (gVisuals.modelPlayer.meshCount > 0) {
+            UpdatePlayerModelAnimation(g);
+            DrawModelEx(gVisuals.modelPlayer, feet, (Vector3){0,1,0}, g->player.yaw * RAD2DEG,
+                (Vector3){1.7f,1.7f,1.7f}, WHITE);
+        } else {
+            DrawCharacter(feet, g->player.yaw, (Color){173,121,222,255}, 7, 1.0f);
+        }
     }
     DrawPet(&g->pet);
     DrawRemotePlayer(EldoriaNetRemote(&gNetwork), &g->camera);
@@ -1793,7 +2188,7 @@ static void UpdateMainMenu(EldoriaGame *g)
         }
     }
     if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_SPACE) || TouchTapped()) {
-        if (g->menuSelection == 0) { InitGame(g); g->state = ELDORIA_STATE_PLAYING; }
+        if (g->menuSelection == 0) { InitGame(g); g->state = ELDORIA_STATE_PLAYING; StartOpeningScene(); }
         else if (g->menuSelection == 1) { InitGame(g); if (!LoadGame(g)) SetMessage(g, "Nenhum jogo salvo foi encontrado."); UnloadWorldShader(); LoadWorldShader(&g->settings); g->state = ELDORIA_STATE_PLAYING; }
         else if (g->menuSelection == 2) { g->state = ELDORIA_STATE_MULTIPLAYER; gNetworkField = 0; }
         else if (g->menuSelection == 3) g->state = ELDORIA_STATE_OPTIONS;
@@ -1890,6 +2285,9 @@ static void EldoriaAppUpdate(void)
         ne_tick(&gNextEngine);
         float dt = ClampFloat(gNextEngine.deltaTime, 0.0f, 0.1f);
         UpdateTouchFrame();
+        UpdateBackgroundMusic(&gAppGame, dt);
+        UpdateOpeningScene(dt);
+        UpdateCinematic(dt);
         BeginDrawing();
         ClearBackground((Color){10, 20, 27, 255});
 
@@ -1923,6 +2321,12 @@ static void EldoriaAppUpdate(void)
             UpdateStoryPage(&gAppGame);
             DrawStoryPage();
         } else {
+            if (gCutscene.active) {
+                UpdateCursorCapture(&gAppGame);
+                gAppGame.input = (EldoriaInput){0};
+                gFrameAccumulator = 0.0f;
+                UpdateCinematicCamera(&gAppGame);
+            } else {
             UpdateCursorCapture(&gAppGame);
             gFrameAccumulator += dt;
             gAppGame.input = ReadInput(gAppGame.cursorCaptured && !gAppGame.discardNextMouseDelta);
@@ -1949,7 +2353,7 @@ static void EldoriaAppUpdate(void)
                     UpdatePlayer(&gAppGame, ELDORIA_FIXED_STEP); UpdateEnemies(&gAppGame, ELDORIA_FIXED_STEP); UpdateNPCs(&gAppGame, ELDORIA_FIXED_STEP); UpdatePet(&gAppGame, ELDORIA_FIXED_STEP);
                     EldoriaNetUpdate(&gNetwork, ELDORIA_FIXED_STEP, gAppGame.player.position, gAppGame.player.yaw, gAppGame.player.health);
                     if (gAppGame.input.interactPressed) TryInteract(&gAppGame);
-                    if (gAppGame.input.attackPressed) TryAttack(&gAppGame);
+                    if (!gCutscene.active && gAppGame.input.attackPressed) TryAttack(&gAppGame);
                     gAppGame.world.timeOfDay = fmodf(gAppGame.world.timeOfDay + ELDORIA_FIXED_STEP*.002f, 1.0f);
                     if (gAppGame.messageTimer > 0) gAppGame.messageTimer -= ELDORIA_FIXED_STEP;
                     if (gAppGame.player.health <= 0) {
@@ -1964,6 +2368,7 @@ static void EldoriaAppUpdate(void)
                 gFrameAccumulator -= ELDORIA_FIXED_STEP;
             }
             UpdateGameCamera(&gAppGame);
+            }
             Color skyA = gAppGame.world.realm == ELDORIA_REALM_FURNACE ? (Color){87,31,29,255} : (gAppGame.world.realm == ELDORIA_REALM_COBALT ? (Color){38,62,115,255} : (Color){116,169,175,255});
             DrawRectangleGradientV(0, 0, GetScreenWidth(), GetScreenHeight(), skyA, (Color){15,28,35,255});
             if (gWorldShaderReady) {
@@ -1984,6 +2389,8 @@ static void EldoriaAppUpdate(void)
             if (gAppGame.state == ELDORIA_STATE_INVENTORY) { DrawRectangle(180,120,GetScreenWidth()-360,GetScreenHeight()-240,(Color){15,27,31,245}); DrawText("INVENTÁRIO",220,160,28,IVORY); DrawText(TextFormat("Madeira: %d\nPedra: %d\nCristal: %d\nFerro Vivo: %d\nCobalto Astral: %d\nNúcleo Rubro: %d\nPoções: %d",CountItem(&gAppGame.player,ELDORIA_RESOURCE_WOOD),CountItem(&gAppGame.player,ELDORIA_RESOURCE_STONE),CountItem(&gAppGame.player,ELDORIA_RESOURCE_CRYSTAL),CountItem(&gAppGame.player,ELDORIA_RESOURCE_IRON),CountItem(&gAppGame.player,ELDORIA_RESOURCE_COBALT),CountItem(&gAppGame.player,ELDORIA_RESOURCE_RUBYCORE),CountItem(&gAppGame.player,ELDORIA_RESOURCE_POTION)),220,214,18,IVORY); DrawText("TAB para retornar",220,GetScreenHeight()-180,14,AMBER); }
             if (gAppGame.state == ELDORIA_STATE_CRAFTING) DrawCrafting(&gAppGame);
         }
+        DrawOpeningSubtitles();
+        DrawCinematicOverlay();
         EndDrawing();
 }
 
